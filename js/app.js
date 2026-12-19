@@ -129,22 +129,15 @@ function stationLogoHTML(st) {
 function renderRadioView() {
   const stations = state.stations;
   if (!stations.length) {
-    return `<section class="view radio-view"><div class="radio-empty"><h2>No stations yet</h2><p>Add a station in the Transitions tab to start broadcasting.</p><button class="btn btn--primary" data-action="new-station" type="button">${icon('plus')}New station</button></div></section>`;
+    return `<section class="view radio-view"><div class="radio-empty"><h2>No stations yet</h2><p>Add a station in the Transitions tab to start broadcasting.</p></div></section>`;
   }
   if (!getStation(ui.activeStationId)) ui.activeStationId = stations[0].id;
-  const st = getStation(ui.activeStationId);
 
-  const tiles = stations.map((st) => `<button class="tile" data-tile="${st.id}" type="button" aria-label="${esc(st.name)}">${stationLogoHTML(st)}<span class="tile__eq"><i></i><i></i><i></i></span></button>`).join('');
-  const ticks = stations.map((st) => `<button type="button" data-tick="${st.id}" aria-label="Switch to ${esc(st.name)}"></button>`).join('');
+  const tiles = stations.map((st) => `<button class="tile" data-tile="${st.id}" type="button" aria-label="Play ${esc(st.name)}">${stationLogoHTML(st)}<span class="tile__eq"><i></i><i></i><i></i></span></button>`).join('');
 
   return `<section class="view radio-view">
     <div class="wheel-wrap">
       <div class="wheel" id="wheel">${tiles}</div>
-      <div class="wheel-hints">
-        <button class="arrow-btn" data-action="station-prev" type="button" aria-label="Previous station"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-        <div class="ticks" id="ticks">${ticks}</div>
-        <button class="arrow-btn" data-action="station-next" type="button" aria-label="Next station"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
-      </div>
       <div class="now">
         <div class="now__station" id="nowStation">—</div>
         <div class="now__rule"><span></span><i>NOW PLAYING</i><span></span></div>
@@ -187,7 +180,6 @@ function positionTiles() {
     el.setAttribute('aria-pressed', off === 0 ? 'true' : 'false');
     el.tabIndex = off === 0 ? 0 : -1;
   });
-  $$('#ticks button').forEach((btn, i) => btn.classList.toggle('is-on', i === activeIdx));
 }
 
 function updateNowPlaying() {
@@ -245,9 +237,9 @@ function updateNowPlaying() {
 async function selectStation(id, { autoplay = true } = {}) {
   const st = getStation(id);
   if (!st) return;
-  if (id === ui.activeStationId && autoplay) {
-    // Re-clicking the current station simply makes sure it is playing.
-    if (!(player.stationId === id && player.playing)) await player.playStation(id, 0);
+  if (id === ui.activeStationId) {
+    // Already on this station: if it is playing, leave it alone. If not, start it.
+    if (autoplay && !(player.stationId === id && player.playing)) await player.playStation(id, 0);
     return;
   }
   ui.activeStationId = id;
@@ -259,24 +251,6 @@ async function selectStation(id, { autoplay = true } = {}) {
   if (autoplay) await player.playStation(id, 0);
   else if (player.stationId && player.stationId !== id) player.stop();
   updateNowPlaying();
-}
-
-function stepStation(dir) {
-  const stations = state.stations;
-  if (stations.length < 2) return;
-  const idx = Math.max(0, stations.findIndex((s) => s.id === ui.activeStationId));
-  const next = (idx + dir + stations.length) % stations.length;
-  selectStation(stations[next].id);
-}
-
-async function toggleRadioPlay() {
-  const st = activeStation();
-  if (!st) return;
-  if (!st.trackIds.length) {
-    toast('No songs on this station yet. Add some in the Song Maker tab.', 'info');
-    return;
-  }
-  if (!(player.stationId === st.id && player.playing)) await player.playStation(st.id, 0);
 }
 
 player.onUpdate = () => updateNowPlaying();
@@ -1210,8 +1184,6 @@ viewRoot.addEventListener('click', async (e) => {
     await selectStation(tile.dataset.tile);
     return;
   }
-  const tick = e.target.closest('[data-tick]');
-  if (tick) { await selectStation(tick.dataset.tick); return; }
   const tab = e.target.closest('[data-tab-station]');
   if (tab) { ui.transStationId = tab.dataset.tabStation; renderView(); return; }
 
@@ -1222,9 +1194,6 @@ viewRoot.addEventListener('click', async (e) => {
   if (action === 'go-radio') { setView('radio'); return; }
 
   switch (action) {
-    case 'station-prev': await stepStation(-1); break;
-    case 'station-next': await stepStation(1); break;
-    case 'radio-play': await toggleRadioPlay(); break;
     case 'new-station': openStationModal(); break;
     case 'upload-transitions': openUploadModal({ kind: 'transition' }); break;
     case 'upload-tracks': openUploadModal({ kind: 'track' }); break;
@@ -1312,21 +1281,6 @@ viewRoot.addEventListener('input', (e) => {
   }
 });
 
-// Swipe left/right on the wheel to change station
-let swipe = null;
-viewRoot.addEventListener('pointerdown', (e) => {
-  const wheel = e.target.closest('#wheel');
-  if (!wheel) return;
-  swipe = { x: e.clientX, y: e.clientY, id: e.pointerId };
-});
-window.addEventListener('pointerup', (e) => {
-  if (!swipe) return;
-  const dx = e.clientX - swipe.x;
-  const dy = e.clientY - swipe.y;
-  swipe = null;
-  if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy)) stepStation(dx < 0 ? 1 : -1);
-});
-
 // ---------------------------------------------------------------------------
 // Global listeners
 // ---------------------------------------------------------------------------
@@ -1351,10 +1305,6 @@ document.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
   if (modalRoot.classList.contains('is-open')) return;
 
-  if (ui.view === 'radio') {
-    if (e.key === 'ArrowLeft') { e.preventDefault(); stepStation(-1); return; }
-    if (e.key === 'ArrowRight') { e.preventDefault(); stepStation(1); return; }
-  }
 });
 
 // ---------------------------------------------------------------------------
@@ -1369,5 +1319,5 @@ function boot() {
   renderView();
 }
 
-window.__airwave = { player, state, ui, selectStation, stepStation, lockStudio, attemptUnlock };
+window.__airwave = { player, state, ui, selectStation, lockStudio, attemptUnlock };
 boot();
