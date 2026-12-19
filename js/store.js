@@ -235,3 +235,78 @@ export function setSongTransition(station, trackId, transitionId, mode = 'defaul
   else delete station.transitionModes[trackId];
   saveState();
 }
+
+// ---------------------------------------------------------------------------
+// Station clock — every station is a continuous broadcast that keeps running
+// even while nobody is listening. Each station stores a snapshot { pos, at }
+// of where it was in its loop; the live position is that snapshot plus the
+// real time elapsed since. Tuning back in resumes mid-song where the station
+// would actually be right now.
+// ---------------------------------------------------------------------------
+
+export function stationCycle(station) {
+  const segments = [];
+  let cursor = 0;
+  if (!station) return { segments, total: 0 };
+  station.trackIds.forEach((trackId, index) => {
+    const track = getTrack(trackId);
+    if (!track) return;
+    const T = Number(track.duration) > 0 ? Number(track.duration) : 30;
+    const trId = transitionAfter(station, trackId);
+    const tr = trId ? getTransition(trId) : null;
+    const mode = modeAfter(station, trackId);
+    const linkDurRaw = tr ? (Number(tr.duration) > 0 ? Number(tr.duration) : 0) : 0;
+    const linkBetween = !!(tr && mode === 'between');
+    const duration = linkBetween ? T + linkDurRaw : T;
+    segments.push({
+      index, trackId, start: cursor, trackDur: T,
+      linkId: tr ? tr.id : null, linkDur: linkBetween ? linkDurRaw : 0,
+      mode, duration,
+    });
+    cursor += duration;
+  });
+  return { segments, total: cursor };
+}
+
+export function stationVirtualPos(station, now = Date.now()) {
+  const { total } = stationCycle(station);
+  if (total <= 0) return 0;
+  const clock = station.clock;
+  if (!clock || !Number.isFinite(clock.pos)) return 0;
+  const elapsed = Math.max(0, (now - (Number(clock.at) || now)) / 1000);
+  let pos = clock.pos + elapsed;
+  if (station.loop === false) pos = Math.min(pos, total - 0.05);
+  else pos = ((pos % total) + total) % total;
+  return pos;
+}
+
+// Turn the station's live position into "which song, and how far into it".
+export function stationClockResolve(station, now = Date.now()) {
+  const { segments } = stationCycle(station);
+  if (!segments.length) return null;
+  const pos = stationVirtualPos(station, now);
+  for (const seg of segments) {
+    if (pos < seg.start + seg.duration) {
+      const within = pos - seg.start;
+      if (within < seg.trackDur || seg.linkDur <= 0) {
+        return { index: seg.index, offset: Math.min(within, Math.max(0, seg.trackDur - 0.05)), inLink: false, linkId: null, linkOffset: 0, nextIndex: null };
+      }
+      const nextSeg = segments[seg.index + 1] || (station.loop !== false ? segments[0] : null);
+      return {
+        index: seg.index, offset: seg.trackDur, inLink: true, linkId: seg.linkId,
+        linkOffset: within - seg.trackDur, nextIndex: nextSeg ? nextSeg.index : null,
+      };
+    }
+  }
+  const last = segments[segments.length - 1];
+  return { index: last.index, offset: 0, inLink: false, linkId: null, linkOffset: 0, nextIndex: null };
+}
+
+export function writeStationClock(station, pos) {
+  if (!station) return;
+  const { total } = stationCycle(station);
+  let p = Number.isFinite(pos) ? pos : 0;
+  if (total > 0) p = ((p % total) + total) % total;
+  station.clock = { pos: p, at: Date.now() };
+  saveState();
+}

@@ -3,7 +3,7 @@ import {
   state, saveState, THEMES, COVER_PALETTES,
   getStation, getTrack, getTransition, stationsContaining, addTrackToStation,
   removeTrackFromStation, deleteTrack, deleteTransition,
-  transitionAfter, modeAfter, setSongTransition,
+  transitionAfter, modeAfter, setSongTransition, stationClockResolve,
 } from './store.js';
 import { RadioPlayer } from './player.js';
 import {
@@ -195,7 +195,7 @@ function updateNowPlaying() {
   let artist = 'ADD MUSIC IN THE LIBRARY TAB';
   let isLink = false;
 
-  if (onThis) {
+  if (onThis && d.playing) {
     if (d.inLink) {
       song = d.transition?.name || 'DJ LINK';
       artist = `UP NEXT · ${d.upNext?.title || 'NEXT SONG'}`;
@@ -205,8 +205,25 @@ function updateNowPlaying() {
       artist = d.track.artist || 'UNKNOWN ARTIST';
     }
   } else {
-    const t = getTrack(st.trackIds[0]);
-    if (t) { song = t.title; artist = t.artist || 'UNKNOWN ARTIST'; }
+    // Not listening right now: show what the station is broadcasting live.
+    const live = stationClockResolve(st);
+    const liveTrack = live ? getTrack(st.trackIds[live.index]) : null;
+    if (live && live.inLink && live.linkId) {
+      const tr = getTransition(live.linkId);
+      const nextSeg = st.trackIds[(live.index + 1) % st.trackIds.length];
+      const nextT = getTrack(nextSeg);
+      if (tr) {
+        song = tr.name;
+        artist = `UP NEXT · ${nextT?.title || 'NEXT SONG'}`;
+        isLink = true;
+      }
+    } else if (liveTrack) {
+      song = liveTrack.title;
+      artist = liveTrack.artist || 'UNKNOWN ARTIST';
+    } else {
+      const t = getTrack(st.trackIds[0]);
+      if (t) { song = t.title; artist = t.artist || 'UNKNOWN ARTIST'; }
+    }
   }
 
   $('#nowStation').textContent = st.name;
@@ -238,8 +255,9 @@ async function selectStation(id, { autoplay = true } = {}) {
   const st = getStation(id);
   if (!st) return;
   if (id === ui.activeStationId) {
-    // Already on this station: if it is playing, leave it alone. If not, start it.
-    if (autoplay && !(player.stationId === id && player.playing)) await player.playStation(id, 0);
+    // Already on this station: if it is playing, leave it alone. If not, tune
+    // back in to where the station is right now.
+    if (autoplay && !(player.stationId === id && player.playing)) await player.playStation(id);
     return;
   }
   ui.activeStationId = id;
@@ -248,7 +266,7 @@ async function selectStation(id, { autoplay = true } = {}) {
   saveState();
   positionTiles();
   updateNowPlaying();
-  if (autoplay) await player.playStation(id, 0);
+  if (autoplay) await player.playStation(id);
   else if (player.stationId && player.stationId !== id) player.stop();
   updateNowPlaying();
 }

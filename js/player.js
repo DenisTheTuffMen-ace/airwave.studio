@@ -1,5 +1,5 @@
 import { resolveSrc } from './db.js';
-import { state, saveState, getStation, getTrack, getTransition, transitionAfter, modeAfter } from './store.js';
+import { state, saveState, getStation, getTrack, getTransition, transitionAfter, modeAfter, stationCycle, stationClockResolve, writeStationClock } from './store.js';
 import { clamp } from './utils.js';
 
 // Radio playback engine.
@@ -25,6 +25,7 @@ export class RadioPlayer {
     this.baseVolume = clamp(Number(state.settings.volume) || 0.82, 0, 1);
     this.loadToken = 0;
     this.fadeTimer = null;
+    this._lastClockSync = 0;
 
     this.onUpdate = () => {};
     this.onTrackChange = () => {};
@@ -46,7 +47,10 @@ export class RadioPlayer {
     });
 
     this.trans.addEventListener('timeupdate', () => {
-      if (this.status === 'transition' || this.status === 'overlay') this.onUpdate();
+      if (this.status === 'transition' || this.status === 'overlay') {
+        this._syncClockThrottled();
+        this.onUpdate();
+      }
     });
     this.trans.addEventListener('ended', () => this._onTransEnded());
     this.trans.addEventListener('error', () => {
@@ -105,6 +109,44 @@ export class RadioPlayer {
     return id && getTransition(id) ? id : null;
   }
 
+  // Where we are in the station's continuous loop (seconds from loop start).
+  _cyclePos() {
+    const st = this.stationId ? getStation(this.stationId) : null;
+    if (!st) return 0;
+    const { segments } = stationCycle(st);
+    const seg = segments.find((s) => s.index === this.index);
+    if (!seg) return 0;
+    if (this.status === 'overlay') {
+      const lt = Number.isFinite(this.trans.currentTime) ? this.trans.currentTime : 0;
+      const tr = this.transitionId ? getTransition(this.transitionId) : null;
+      const linkDur = (tr && Number(tr.duration) > 0) ? Number(tr.duration) : (seg.linkDur || 0);
+      const pos = seg.start + Math.max(0, seg.trackDur - linkDur) + Math.min(lt, linkDur);
+      return Math.min(pos, seg.start + seg.trackDur - 0.01);
+    }
+    if (this.status === 'transition') {
+      const lt = Number.isFinite(this.trans.currentTime) ? this.trans.currentTime : 0;
+      return seg.start + seg.trackDur + Math.min(lt, seg.linkDur || 0);
+    }
+    const t = Number.isFinite(this.music.currentTime) ? this.music.currentTime : 0;
+    return seg.start + Math.min(t, seg.trackDur);
+  }
+
+  // Save a snapshot of the station's loop position. The station keeps running
+  // from that snapshot using real time, whether or not anyone is listening.
+  _syncClock() {
+    if (!this.stationId || this.status === 'idle') return;
+    const st = getStation(this.stationId);
+    if (!st) return;
+    if (!this.playing && !this.music.currentTime && !this.trans.currentTime) return;
+    this._lastClockSync = Date.now();
+    writeStationClock(st, this._cyclePos());
+  }
+
+  _syncClockThrottled() {
+    const now = Date.now();
+    if (now - this._lastClockSync >= 900) this._syncClock();
+  }
+
   _setIdle() {
     this.loadToken++;
     this._clearFade();
@@ -124,7 +166,9 @@ export class RadioPlayer {
     this.onUpdate();
   }
 
-  async playStation(stationId, startIndex = 0, { autoplay = true } = {}) {
+  // Tune in to a station. Without an explicit index, we join the station where
+  // it is right now (its clock has kept running while we were away).
+  async playStation(stationId, startIndex = null, { autoplay = true } = {}) {
     const st = getStation(stationId);
     if (!st) return;
     if (!st.trackIds.length) {
@@ -132,11 +176,21 @@ export class RadioPlayer {
       return;
     }
     if (autoplay) this.onBeforePlay();
+    if (this.stationId && this.stationId !== stationId) this._syncClock();
     this.stationId = stationId;
     this.singleTrackId = null;
     state.settings.selectedStationId = stationId;
     saveState();
-    await this._loadAndPlay(clamp(startIndex, 0, st.trackIds.length - 1), autoplay);
+
+    const resolved = (startIndex === null || startIndex === undefined)
+      ? stationClockResolve(st)
+      : { index: clamp(startIndex, 0, st.trackIds.length - 1), offset: 0, inLink: false, linkId: null, linkOffset: 0, nextIndex: null };
+    if (!resolved) { this._setIdle(); return; }
+    if (resolved.inLink && resolved.linkId) {
+      await this._startTransition(resolved.linkId, resolved.nextIndex, autoplay, resolved.linkOffset || 0);
+    } else {
+      await this._loadAndPlay(resolved.index, autoplay, resolved.offset || 0);
+    }
   }
 
   async playSingle(trackId) {
@@ -149,7 +203,8 @@ export class RadioPlayer {
     await this._loadAndPlay(0, true);
   }
 
-  async _loadAndPlay(index, autoplay = true) {
+  async _loadAndPlay(index, autoplay = true, startOffset = 0) {
+    if (this.stationId) this._syncClock();
     const token = ++this.loadToken;
     this._clearFade();
     this._stopTrans();
@@ -177,6 +232,17 @@ export class RadioPlayer {
       this.music.currentTime = 0;
       this.music.volume = this.baseVolume;
       this.music.load();
+      if (startOffset > 0.05) {
+        await new Promise((resolve) => {
+          if (this.music.readyState >= 1) { resolve(); return; }
+          let done = false;
+          const finish = () => { if (done) return; done = true; this.music.removeEventListener('loadedmetadata', finish); resolve(); };
+          this.music.addEventListener('loadedmetadata', finish);
+          setTimeout(finish, 1500);
+        });
+        if (token !== this.loadToken) return;
+        try { this.music.currentTime = startOffset; } catch (_) { /* ignore */ }
+      }
       if (autoplay) {
         await this.music.play();
         if (token !== this.loadToken) return;
@@ -199,6 +265,7 @@ export class RadioPlayer {
 
   pause() {
     if (this.status === 'idle') return;
+    this._syncClock();
     this.music.pause();
     this.trans.pause();
     this.playing = false;
@@ -234,7 +301,7 @@ export class RadioPlayer {
         this.onError('Create a station and add a song to start listening.');
         return;
       }
-      await this.playStation(st.id, 0);
+      await this.playStation(st.id);
       return;
     }
     if (this.playing) this.pause();
@@ -309,12 +376,13 @@ export class RadioPlayer {
     this._setIdle();
   }
 
-  async _startTransition(transId, nextIdx) {
+  async _startTransition(transId, nextIdx, autoplay = true, startOffset = 0) {
     const tr = getTransition(transId);
     if (!tr) {
-      await this._loadAndPlay(nextIdx, true);
+      await this._loadAndPlay(nextIdx, autoplay);
       return;
     }
+    if (this.stationId) this._syncClock();
     const token = ++this.loadToken;
     this._clearFade();
     this.music.pause();
@@ -333,6 +401,17 @@ export class RadioPlayer {
       this.trans.currentTime = 0;
       this.trans.volume = this.baseVolume;
       this.trans.load();
+      if (startOffset > 0.05) {
+        await new Promise((resolve) => {
+          if (this.trans.readyState >= 1) { resolve(); return; }
+          let done = false;
+          const finish = () => { if (done) return; done = true; this.trans.removeEventListener('loadedmetadata', finish); resolve(); };
+          this.trans.addEventListener('loadedmetadata', finish);
+          setTimeout(finish, 1500);
+        });
+        if (token !== this.loadToken) return;
+        try { this.trans.currentTime = startOffset; } catch (_) { /* ignore */ }
+      }
       await this.trans.play();
       if (token !== this.loadToken) return;
       this.playing = true;
@@ -352,6 +431,7 @@ export class RadioPlayer {
       await this._loadAndPlay(nextIdx, true);
       return;
     }
+    if (this.stationId) this._syncClock();
     const token = ++this.loadToken;
     this._clearFade();
     this.status = 'overlay';
@@ -403,6 +483,7 @@ export class RadioPlayer {
         }
       }
     }
+    if (this.playing) this._syncClockThrottled();
     this.onUpdate();
   }
 
