@@ -1,14 +1,14 @@
 import { putAudio, readDuration, resolveSrc } from './db.js';
 import {
-  state, saveState, THEMES, COVER_PALETTES, coverForTrack,
+  state, saveState, THEMES, COVER_PALETTES,
   getStation, getTrack, getTransition, stationsContaining, addTrackToStation,
-  removeTrackFromStation, deleteTrack, deleteTransition, deleteStation,
-  stationDuration, transitionAfter, modeAfter, setSongTransition,
+  removeTrackFromStation, deleteTrack, deleteTransition,
+  transitionAfter, modeAfter, setSongTransition,
 } from './store.js';
 import { RadioPlayer } from './player.js';
 import { SongMaker, ROWS, ROOTS, SCALES, PRESETS } from './songmaker.js';
 import {
-  uid, esc, fmtTime, fmtLong, initials, hashString, clamp, titleFromFilename,
+  uid, esc, fmtTime, initials, hashString, clamp, titleFromFilename,
   prettyFilename, downloadBlob,
 } from './utils.js';
 
@@ -19,11 +19,11 @@ const icon = (name, cls = '') => `<svg class="${cls}" aria-hidden="true"><use hr
 const viewRoot = $('#viewRoot');
 const modalRoot = $('#modalRoot');
 const toastRoot = $('#toastRoot');
-const railStationsEl = $('#railStations');
 
 const ui = {
-  view: 'stations',
-  selectedStationId: state.settings.selectedStationId || state.stations[0]?.id || null,
+  view: 'radio',
+  activeStationId: state.settings.selectedStationId || state.stations[0]?.id || null,
+  transStationId: state.settings.selectedStationId || state.stations[0]?.id || null,
   librarySearch: '',
   recorderNote: '',
   recElapsed: 0,
@@ -34,6 +34,7 @@ const songMaker = new SongMaker();
 
 let previewAudio = null;
 let previewId = null;
+let modalOnClose = null;
 
 let recorder = null;
 let recStream = null;
@@ -42,13 +43,10 @@ let recTimer = null;
 let recStart = 0;
 let recDiscard = false;
 
-let modalOnClose = null;
-
-const VIEW_LABELS = { stations: 'Stations', library: 'Library', transitions: 'Transitions', maker: 'Song Maker' };
-const MODE_LABELS = { overlay: 'Overlay', between: 'Between songs' };
+const VIEWS = ['radio', 'transitions', 'library', 'maker'];
 
 // ---------------------------------------------------------------------------
-// Helpers
+// Small helpers
 // ---------------------------------------------------------------------------
 
 function toast(message, type = 'info') {
@@ -60,33 +58,18 @@ function toast(message, type = 'info') {
   setTimeout(() => {
     el.classList.remove('is-show');
     setTimeout(() => el.remove(), 260);
-  }, 3600);
+  }, 3400);
 }
 
-function coverHTML(track, cls = '') {
-  const [a, b, c] = coverForTrack(track);
-  return `<span class="cover ${cls}" style="--c1:${a};--c2:${b};--c3:${c}" aria-hidden="true"><span class="cover__disc"></span><span class="cover__initials">${esc(initials(track?.title || ''))}</span></span>`;
+function activeStation() {
+  let st = getStation(ui.activeStationId);
+  if (!st) { st = state.stations[0] || null; ui.activeStationId = st?.id || null; }
+  return st;
 }
 
-function stationInitials(name = '') {
-  const clean = String(name).replace(/[^A-Za-z0-9]/g, '');
-  return (clean.slice(0, 2) || 'FM').toUpperCase();
-}
-
-function stationArtHTML(st, size = 'sm') {
-  const t = THEMES[st.theme] || THEMES.ember;
-  const bars = size === 'lg'
-    ? `<span class="station-art__eq">${Array.from({ length: 14 }, (_, i) => `<i style="--h:${22 + ((i * 29 + st.name.length * 7) % 74)}%"></i>`).join('')}</span>`
-    : '';
-  return `<span class="station-art station-art--${size}" style="--a:${t.a};--b:${t.b};--c:#0a0c12" aria-hidden="true">${bars}<span class="station-art__initials">${esc(stationInitials(st.name))}</span><span class="station-art__disc"></span></span>`;
-}
-
-function selectedStation() {
-  let st = getStation(ui.selectedStationId);
-  if (!st) {
-    st = state.stations[0] || null;
-    ui.selectedStationId = st?.id || null;
-  }
+function transStation() {
+  let st = getStation(ui.transStationId);
+  if (!st) { st = activeStation(); ui.transStationId = st?.id || null; }
   return st;
 }
 
@@ -99,188 +82,350 @@ function isAudioFile(file) {
 }
 
 // ---------------------------------------------------------------------------
-// Navigation / rail
+// Station logo tiles (GTA-style radio station art)
 // ---------------------------------------------------------------------------
 
-function updateNav() {
-  $$('.nav__item').forEach((btn) => btn.classList.toggle('is-active', btn.dataset.view === ui.view));
-  $('#crumbCurrent').textContent = VIEW_LABELS[ui.view] || 'Stations';
-}
-
-function updateRailLiveStates() {
-  $$('.rail-station').forEach((el) => {
-    const id = el.dataset.station;
-    const active = id === ui.selectedStationId;
-    const live = player.stationId === id && player.playing;
-    el.classList.toggle('is-active', active);
-    el.classList.toggle('is-live', live);
-    const btn = el.querySelector('.rail-station__play');
-    if (btn) {
-      btn.innerHTML = icon(live ? 'pause' : 'play');
-      btn.setAttribute('aria-label', `${live ? 'Pause' : 'Play'} ${getStation(id)?.name || 'station'}`);
-    }
-  });
-}
-
-function renderRail() {
-  $('#brandName').textContent = (state.brand?.name || 'Airwave').toUpperCase();
-  $('#navTrackCount').textContent = state.tracks.length;
-  $('#navTransCount').textContent = state.transitions.length;
-  railStationsEl.innerHTML = state.stations.map((st) => {
-    const t = THEMES[st.theme] || THEMES.ember;
-    const active = st.id === ui.selectedStationId;
-    const live = player.stationId === st.id && player.playing;
-    const n = st.trackIds.length;
-    return `<div class="rail-station ${active ? 'is-active' : ''} ${live ? 'is-live' : ''}" data-station="${st.id}" style="--a:${t.a};--b:${t.b}">
-      <button class="rail-station__main" data-rail-station="${st.id}" type="button">
-        <span class="rail-station__dot"></span>
-        <span class="rail-station__text"><strong>${esc(st.name)}</strong><small>${n} song${n === 1 ? '' : 's'} · ${fmtLong(stationDuration(st.id))}</small></span>
-      </button>
-      <button class="rail-station__play" data-rail-play="${st.id}" type="button" aria-label="${live ? 'Pause' : 'Play'} ${esc(st.name)}">${icon(live ? 'pause' : 'play')}</button>
-    </div>`;
-  }).join('') || '<p class="rail-empty">No stations yet.</p>';
-  updateRailLiveStates();
-}
-
-function openSidebar() {
-  $('#sidebar').classList.add('is-open');
-  $('#mobileScrim').classList.add('is-open');
-  document.body.classList.add('sidebar-open');
-}
-function closeSidebar() {
-  $('#sidebar').classList.remove('is-open');
-  $('#mobileScrim').classList.remove('is-open');
-  document.body.classList.remove('sidebar-open');
-}
-
-function setView(view) {
-  if (!VIEW_LABELS[view]) view = 'stations';
-  if (view === ui.view) { closeSidebar(); return; }
-  if (ui.view === 'transitions' && recorder && recorder.state === 'recording') {
-    try { recorder.stop(); } catch (_) { /* ignore */ }
+function stationLogoHTML(st) {
+  const name = esc(st.name || 'RADIO');
+  if (st.id === 'st-dmenace') {
+    return `<svg viewBox="0 0 200 200" role="img" aria-label="${name}">
+      <defs>
+        <linearGradient id="dm-a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9345"/><stop offset=".5" stop-color="#ff4b2b"/><stop offset="1" stop-color="#9c1130"/></linearGradient>
+      </defs>
+      <rect width="200" height="200" fill="#0f0c0d"/>
+      <path d="M0 132 L200 34 L200 200 L0 200 Z" fill="url(#dm-a)"/>
+      <g stroke="#0f0c0d" stroke-width="5" opacity=".2"><path d="M-10 152 L210 44"/><path d="M-10 176 L210 68"/><path d="M-10 200 L210 92"/></g>
+      <text x="14" y="27" font-family="'Barlow Condensed',sans-serif" font-weight="700" font-size="15" letter-spacing="3" fill="#ffd9a8">RADIO 01</text>
+      <g transform="rotate(-7 100 100)">
+        <text x="100" y="110" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-style="italic" font-size="50" fill="#0f0c0d" opacity=".55" transform="translate(3 4)" textLength="170" lengthAdjust="spacingAndGlyphs">DMENACE</text>
+        <text x="100" y="110" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-style="italic" font-size="50" fill="#fff6e8" stroke="#0f0c0d" stroke-width="2.5" paint-order="stroke" textLength="170" lengthAdjust="spacingAndGlyphs">DMENACE</text>
+      </g>
+      <text x="100" y="180" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="700" font-size="13.5" letter-spacing="4.5" fill="#2a0b0b">LATE NIGHT · LOUD</text>
+    </svg>`;
   }
-  stopPreview();
-  if (songMaker.els) songMaker.detach();
-  ui.view = view;
-  closeSidebar();
-  updateNav();
-  renderRail();
-  renderView();
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-}
-
-// ---------------------------------------------------------------------------
-// Stations view
-// ---------------------------------------------------------------------------
-
-function stationPickHTML(st) {
+  if (st.id === 'st-dkids') {
+    return `<svg viewBox="0 0 200 200" role="img" aria-label="${name}">
+      <defs>
+        <linearGradient id="dk-a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe75e"/><stop offset="1" stop-color="#ffae2b"/></linearGradient>
+      </defs>
+      <rect width="200" height="200" fill="url(#dk-a)"/>
+      <circle cx="103" cy="96" r="72" fill="#2b8cff"/>
+      <circle cx="103" cy="96" r="72" fill="none" stroke="#fff" stroke-width="3.5" opacity=".55"/>
+      <g fill="#fff">
+        <path d="M30 30 l3.6 8 8.4 1 -6.2 5.4 1.8 8.2 -7.6 -4.4 -7.6 4.4 1.8 -8.2 -6.2 -5.4 8.4 -1z"/>
+        <path d="M170 34 l2.8 6.2 6.4.8 -4.8 4.2 1.4 6.2 -5.8 -3.4 -5.8 3.4 1.4 -6.2 -4.8 -4.2 6.4 -.8z"/>
+        <path d="M26 146 l2.4 5.2 5.4.6 -4 3.6 1.2 5.2 -5 -2.8 -5 2.8 1.2 -5.2 -4 -3.6 5.4 -.6z"/>
+      </g>
+      <g transform="rotate(-7 100 100)">
+        <text x="100" y="112" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-style="italic" font-size="58" fill="#0b3c8a" opacity=".45" transform="translate(3 4)" textLength="150" lengthAdjust="spacingAndGlyphs">DKIDS</text>
+        <text x="100" y="112" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-style="italic" font-size="58" fill="#fff" stroke="#1a63d6" stroke-width="3" paint-order="stroke" textLength="150" lengthAdjust="spacingAndGlyphs">DKIDS</text>
+      </g>
+      <rect x="54" y="154" width="92" height="24" rx="12" fill="#fff"/>
+      <text x="100" y="170.5" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-size="13.5" letter-spacing="2.5" fill="#1a63d6">KIDS RADIO</text>
+    </svg>`;
+  }
   const t = THEMES[st.theme] || THEMES.ember;
-  const active = st.id === ui.selectedStationId;
-  const live = player.stationId === st.id && player.playing;
-  const n = st.trackIds.length;
-  return `<div class="station-pick ${active ? 'is-active' : ''} ${live ? 'is-live' : ''}" data-station-card="${st.id}" style="--a:${t.a};--b:${t.b}">
-    <button class="station-pick__main" data-action="select-station" data-id="${st.id}" type="button" aria-pressed="${active}">
-      ${stationArtHTML(st, 'sm')}
-      <span class="station-pick__body"><strong>${esc(st.name)}</strong><small>${n} song${n === 1 ? '' : 's'} · ${fmtLong(stationDuration(st.id))} · ${live ? 'On air now' : esc(MODE_LABELS[modeAfter(st, st.trackIds[0])] || 'Overlay')}</small></span>
-    </button>
-    <button class="station-pick__play" data-action="play-station" data-id="${st.id}" type="button" aria-label="${live ? 'Pause' : 'Play'} ${esc(st.name)}">${icon(live ? 'pause' : 'play')}</button>
-  </div>`;
+  const tag = esc(String(st.id).replace(/[^a-z0-9]/gi, ''));
+  return `<svg viewBox="0 0 200 200" role="img" aria-label="${name}">
+    <defs><linearGradient id="gen-${tag}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${t.a}"/><stop offset="1" stop-color="${t.b}"/></linearGradient></defs>
+    <rect width="200" height="200" fill="url(#gen-${tag})"/>
+    <circle cx="150" cy="150" r="70" fill="rgba(0,0,0,.18)"/>
+    <text x="100" y="128" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-style="italic" font-size="62" fill="#fff" textLength="160" lengthAdjust="spacingAndGlyphs">${name}</text>
+    <text x="100" y="166" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="700" font-size="14" letter-spacing="5" fill="rgba(255,255,255,.85)">RADIO</text>
+  </svg>`;
 }
 
-function handoverLabel(st, track) {
-  const trId = transitionAfter(st, track.id);
-  const tr = trId ? getTransition(trId) : null;
-  const mode = modeAfter(st, track.id);
-  return { tr, mode, set: !!tr };
-}
+// ---------------------------------------------------------------------------
+// Radio view — the GTA-style selector
+// ---------------------------------------------------------------------------
 
-function trackRowHTML(st, track, i, total) {
-  const isCurrent = player.stationId === st.id && player.index === i;
-  const isPlaying = isCurrent && player.playing;
-  const { tr, mode, set } = handoverLabel(st, track);
-  const lastNoLoop = i === total - 1 && !st.loop;
-  return `<div class="track-row ${isCurrent ? 'is-current' : ''}" data-track-row="${track.id}">
-    <button class="track-play" data-action="queue-play" data-index="${i}" type="button" aria-label="${isCurrent && isPlaying ? 'Pause' : 'Play'} ${esc(track.title)}">
-      ${isCurrent && isPlaying ? '<span class="eq"><i></i><i></i><i></i></span>' : `<span class="track-num">${String(i + 1).padStart(2, '0')}</span>${icon('play')}`}
-    </button>
-    ${coverHTML(track, 'cover--md')}
-    <div class="track-info"><strong>${esc(track.title)}</strong><span>${esc(track.artist)}${track.genre ? ` · ${esc(track.genre)}` : ''}</span></div>
-    <span class="track-duration">${fmtTime(track.duration)}</span>
-    <button class="handover ${set ? 'is-set' : ''}" data-action="edit-handover" data-track="${track.id}" type="button" aria-label="Change the transition after ${esc(track.title)}" title="Customise the transition after this song">
-      ${icon('wave')}
-      <span class="handover__text"><small>${lastNoLoop ? 'End of station' : 'After this song'}</small><strong>${lastNoLoop ? 'Station stops here' : tr ? esc(tr.name) : 'No link — next song'}</strong></span>
-      ${set && !lastNoLoop ? `<span class="handover__mode">${MODE_LABELS[mode]}</span>` : ''}
-      ${icon('chevron', 'handover__chevron')}
-    </button>
-    <div class="track-actions">
-      <button class="icon-btn icon-btn--sm" data-action="queue-up" data-index="${i}" ${i === 0 ? 'disabled' : ''} type="button" aria-label="Move up" title="Move up">${icon('up')}</button>
-      <button class="icon-btn icon-btn--sm" data-action="queue-down" data-index="${i}" ${i === total - 1 ? 'disabled' : ''} type="button" aria-label="Move down" title="Move down">${icon('down')}</button>
-      <button class="icon-btn icon-btn--sm icon-btn--danger" data-action="queue-remove" data-index="${i}" type="button" aria-label="Remove from station" title="Remove from station">${icon('trash')}</button>
-    </div>
-  </div>`;
-}
-
-function renderStationsView() {
+function renderRadioView() {
   const stations = state.stations;
-  const st = selectedStation();
-  const head = `<header class="page-head">
-    <div>
-      <p class="eyebrow">Your radio network</p>
-      <h1>Pick your frequency.</h1>
-      <p class="page-sub">Two stations, built for two different moods. Press play, or shape exactly how every song hands over to the next.</p>
-    </div>
-    <div class="head-actions"><button class="btn btn--ghost" data-action="new-station" type="button">${icon('plus')}New station</button></div>
-  </header>`;
-
   if (!stations.length) {
-    return `<section class="view">${head}<div class="empty-state empty-state--hero"><div class="empty-state__icon">${icon('radio')}</div><h3>No stations yet.</h3><p>Create your first station, then add songs and DJ links to it.</p><div class="empty-actions"><button class="btn btn--primary" data-action="new-station" type="button">${icon('plus')}Create a station</button></div></div></section>`;
+    return `<section class="view radio-view"><div class="radio-empty"><h2>No stations yet</h2><p>Add a station in the Transitions tab to start broadcasting.</p><button class="btn btn--primary" data-action="new-station" type="button">${icon('plus')}New station</button></div></section>`;
+  }
+  if (!getStation(ui.activeStationId)) ui.activeStationId = stations[0].id;
+
+  const tiles = stations.map((st) => `<button class="tile" data-tile="${st.id}" type="button" aria-label="${esc(st.name)}">${stationLogoHTML(st)}<span class="tile__eq"><i></i><i></i><i></i></span></button>`).join('');
+  const ticks = stations.map((st) => `<button type="button" data-tick="${st.id}" aria-label="Switch to ${esc(st.name)}"></button>`).join('');
+
+  return `<section class="view radio-view">
+    <div class="wheel-wrap">
+      <div class="wheel" id="wheel">${tiles}</div>
+      <div class="wheel-hints">
+        <button class="keycap" data-action="station-prev" type="button" aria-label="Previous station">L1</button>
+        <div class="ticks" id="ticks">${ticks}</div>
+        <button class="keycap" data-action="station-next" type="button" aria-label="Next station">R1</button>
+      </div>
+      <div class="now">
+        <div class="now__station" id="nowStation">—</div>
+        <div class="now__song" id="nowSong">—</div>
+        <div class="now__artist" id="nowArtist">—</div>
+      </div>
+      <div class="transport">
+        <button class="tbtn" data-action="song-prev" type="button" aria-label="Previous song" title="Previous song">${icon('prev')}</button>
+        <button class="tbtn tbtn--play" id="radioPlay" data-action="radio-play" type="button" aria-label="Play" title="Play / pause">${icon('play')}</button>
+        <button class="tbtn" data-action="song-next" type="button" aria-label="Next song" title="Next song">${icon('next')}</button>
+        <div class="radio-progress" id="radioProgress" role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="radio-progress__fill" id="radioProgressFill"></div></div>
+      </div>
+    </div>
+  </section>`;
+}
+
+function tileMetrics() {
+  const narrow = window.innerWidth <= 760;
+  return narrow
+    ? { x1: 116, x2: 205, s1: 0.84, s2: 0.62, s3: 0.46 }
+    : { x1: 150, x2: 268, s1: 0.84, s2: 0.62, s3: 0.46 };
+}
+
+function positionTiles() {
+  const wheel = $('#wheel');
+  if (!wheel) return;
+  const stations = state.stations;
+  const activeIdx = Math.max(0, stations.findIndex((s) => s.id === ui.activeStationId));
+  const m = tileMetrics();
+  const d = player.getDisplay();
+  $$('.tile', wheel).forEach((el, i) => {
+    const off = i - activeIdx;
+    const abs = Math.abs(off);
+    const sign = off < 0 ? -1 : 1;
+    const x = abs === 0 ? 0 : abs === 1 ? sign * m.x1 : abs === 2 ? sign * m.x2 : sign * (m.x2 + 92 * (abs - 2));
+    const s = abs === 0 ? 1.12 : abs === 1 ? m.s1 : abs === 2 ? m.s2 : m.s3;
+    const o = abs === 0 ? 1 : abs === 1 ? 0.6 : abs === 2 ? 0.3 : 0;
+    el.style.setProperty('--x', `${x}px`);
+    el.style.setProperty('--s', String(s));
+    el.style.setProperty('--o', String(o));
+    el.style.zIndex = String(10 - abs);
+    el.style.pointerEvents = abs > 2 ? 'none' : 'auto';
+    el.classList.toggle('is-active', off === 0);
+    el.classList.toggle('is-playing', off === 0 && d.playing && d.station?.id === stations[i].id);
+    el.setAttribute('aria-pressed', off === 0 ? 'true' : 'false');
+    el.tabIndex = off === 0 ? 0 : -1;
+  });
+  $$('#ticks button').forEach((btn, i) => btn.classList.toggle('is-on', i === activeIdx));
+}
+
+function updateNowPlaying() {
+  if (ui.view !== 'radio') return;
+  const stationEl = $('#nowStation');
+  if (!stationEl) return;
+  const st = activeStation();
+  if (!st) return;
+
+  const d = player.getDisplay();
+  const onThis = d.station?.id === st.id && d.status !== 'idle';
+  let song = 'NO SONG YET';
+  let artist = 'ADD MUSIC IN THE LIBRARY TAB';
+  let isLink = false;
+
+  if (onThis) {
+    if (d.inLink) {
+      song = d.transition?.name || 'DJ LINK';
+      artist = `UP NEXT · ${d.upNext?.title || 'NEXT SONG'}`;
+      isLink = true;
+    } else if (d.track) {
+      song = d.track.title;
+      artist = d.track.artist || 'UNKNOWN ARTIST';
+    }
+  } else {
+    const t = getTrack(st.trackIds[0]);
+    if (t) { song = t.title; artist = t.artist || 'UNKNOWN ARTIST'; }
   }
 
-  const picker = `<div class="station-picker">${stations.map(stationPickHTML).join('')}</div>`;
+  $('#nowStation').textContent = st.name;
+  $('#nowSong').textContent = song;
+  const artistEl = $('#nowArtist');
+  artistEl.textContent = artist;
+  artistEl.classList.toggle('is-link', isLink);
 
-  if (!st) return `<section class="view">${head}${picker}</section>`;
+  const playing = onThis && d.playing;
+  const playBtn = $('#radioPlay');
+  if (playBtn) {
+    playBtn.innerHTML = icon(playing ? 'pause' : 'play');
+    playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+  }
+  const pct = onThis && d.duration > 0 ? clamp(d.currentTime / d.duration, 0, 1) * 100 : 0;
+  const fill = $('#radioProgressFill');
+  if (fill) fill.style.width = `${pct}%`;
+  const prog = $('#radioProgress');
+  if (prog) prog.setAttribute('aria-valuenow', String(Math.round(pct)));
 
-  const t = THEMES[st.theme] || THEMES.ember;
-  const tracks = st.trackIds.map(getTrack).filter(Boolean);
-  const live = player.stationId === st.id && player.playing;
-  const current = player.stationId === st.id;
-  const playLabel = live ? 'Pause station' : current ? 'Resume station' : 'Play station';
+  const wheel = $('#wheel');
+  if (wheel) {
+    $$('.tile', wheel).forEach((el) => {
+      el.classList.toggle('is-playing', d.playing && d.station?.id === el.dataset.tile);
+    });
+  }
+  document.title = playing
+    ? `${d.inLink ? (d.transition?.name || 'DJ link') : (d.track?.title || 'Radio')} · ${st.name}`
+    : 'Airwave Radio — DMENACE & DKIDS';
+}
 
-  const hero = `<section class="station-hero" style="--a:${t.a};--b:${t.b}">
-    <div class="station-hero__art">${stationArtHTML(st, 'lg')}</div>
-    <div class="station-hero__info">
-      <div class="hero-kicker"><i></i>${live ? 'On air now' : 'Station'} · ${esc(MODE_LABELS[modeAfter(st, tracks[0]?.id)] || 'Overlay')} handovers</div>
-      <h2>${esc(st.name)}</h2>
-      <p class="station-hero__desc">${esc(st.description || 'Add a description in station settings.')}</p>
-      <div class="hero-meta">
-        <span>${icon('music')}${tracks.length} song${tracks.length === 1 ? '' : 's'}</span>
-        <span>${icon('clock')}${fmtLong(stationDuration(st.id))} per loop</span>
-        <span>${icon('wave')}${st.loop ? 'Loops automatically' : 'Plays once'}</span>
+async function selectStation(id, { autoplay = true } = {}) {
+  if (!getStation(id) || id === ui.activeStationId) return;
+  const wasPlaying = player.playing;
+  ui.activeStationId = id;
+  ui.transStationId = id;
+  state.settings.selectedStationId = id;
+  saveState();
+  positionTiles();
+  updateNowPlaying();
+  if (wasPlaying && autoplay) {
+    await player.playStation(id, 0);
+  } else if (player.stationId && player.stationId !== id) {
+    player.stop();
+  }
+  updateNowPlaying();
+}
+
+function stepStation(dir) {
+  const stations = state.stations;
+  if (stations.length < 2) return;
+  const idx = Math.max(0, stations.findIndex((s) => s.id === ui.activeStationId));
+  const next = (idx + dir + stations.length) % stations.length;
+  selectStation(stations[next].id);
+}
+
+async function toggleRadioPlay() {
+  const st = activeStation();
+  if (!st) return;
+  if (!st.trackIds.length) {
+    toast('No songs on this station yet. Add some in the Library or Song Maker tab.', 'info');
+    return;
+  }
+  if (player.stationId === st.id && player.status !== 'idle') {
+    await player.toggle();
+  } else {
+    await player.playStation(st.id, 0);
+  }
+}
+
+async function nextSong() {
+  const st = activeStation();
+  if (!st) return;
+  if (player.stationId === st.id && player.status !== 'idle') await player.next();
+  else await player.playStation(st.id, 0);
+}
+
+async function prevSong() {
+  const st = activeStation();
+  if (!st) return;
+  if (player.stationId === st.id && player.status !== 'idle') await player.prev();
+  else await player.playStation(st.id, 0);
+}
+
+player.onUpdate = () => updateNowPlaying();
+player.onTrackChange = () => {
+  if (ui.view === 'radio') {
+    positionTiles();
+    updateNowPlaying();
+  } else if (ui.view === 'transitions') {
+    // keep preview/effective state fresh
+  }
+};
+player.onError = (msg) => toast(msg, 'error');
+player.onBeforePlay = () => {
+  if (songMaker.playing) songMaker.stop();
+  stopPreview();
+};
+songMaker.onBeforePlay = () => {
+  if (player.playing) player.pause();
+  stopPreview();
+};
+songMaker.onError = (msg) => toast(msg, 'error');
+
+// ---------------------------------------------------------------------------
+// Transitions view
+// ---------------------------------------------------------------------------
+
+function effectiveMode(st, trackId) {
+  return modeAfter(st, trackId);
+}
+
+function renderTransitionsView() {
+  const st = transStation();
+  const recording = recorder?.state === 'recording';
+  const tabs = state.stations.map((s) => `<button class="tab ${s.id === st?.id ? 'is-active' : ''}" data-tab-station="${s.id}" type="button">${esc(s.name)}</button>`).join('');
+
+  let handovers = '';
+  if (st) {
+    const tracks = st.trackIds.map(getTrack).filter(Boolean);
+    const defaultTr = st.defaultTransitionId ? getTransition(st.defaultTransitionId) : null;
+    const defaultLabel = defaultTr ? `Station default — ${defaultTr.name}` : 'Station default — no link';
+    const rows = tracks.map((track) => {
+      const hasExplicit = Object.prototype.hasOwnProperty.call(st.transitions, track.id);
+      const val = hasExplicit ? (st.transitions[track.id] || '') : '__default__';
+      const modeVal = st.transitionModes?.[track.id] || 'default';
+      const trId = transitionAfter(st, track.id);
+      const tr = trId ? getTransition(trId) : null;
+      const options = `<option value="__default__" ${val === '__default__' ? 'selected' : ''}>${esc(defaultLabel)}</option>
+        <option value="" ${val === '' ? 'selected' : ''}>No transition — next song</option>
+        ${state.transitions.map((t) => `<option value="${t.id}" ${val === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}`;
+      return `<div class="handover-row" data-handover-track="${track.id}">
+        <div class="handover-row__song"><strong>${esc(track.title)}</strong><small>${esc(track.artist)} · ${fmtTime(track.duration)}</small></div>
+        <select class="sel handover-select" aria-label="Transition after ${esc(track.title)}">${options}</select>
+        <select class="sel sel--mode handover-mode" aria-label="Handover style after ${esc(track.title)}">
+          <option value="default" ${modeVal === 'default' ? 'selected' : ''}>Station setting</option>
+          <option value="overlay" ${modeVal === 'overlay' ? 'selected' : ''}>Overlay</option>
+          <option value="between" ${modeVal === 'between' ? 'selected' : ''}>Between songs</option>
+        </select>
+        <button class="preview-btn ${previewId === trId && tr ? 'is-playing' : ''}" data-action="preview-transition" data-id="${trId || ''}" type="button" ${tr ? '' : 'disabled'} aria-label="Preview transition after ${esc(track.title)}" title="Preview">${icon('play')}</button>
+        <label class="btn btn--ghost btn--sm" title="Upload a custom link for this song">${icon('upload')}<span>Custom</span><input type="file" class="song-upload-input" data-track="${track.id}" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.opus,.weba" hidden></label>
+      </div>`;
+    }).join('');
+    handovers = tracks.length ? `<div class="handover-list">${rows}</div>` : `<div class="empty-state"><div class="empty-state__icon">${icon('music')}</div><h3>No songs on ${esc(st.name)}</h3><p>Add songs in the Library tab first, then choose a handover for each one here.</p></div>`;
+  }
+
+  const transRows = state.transitions.map((tr) => `<div class="trans-row ${previewId === tr.id ? 'is-previewing' : ''}" data-trans-row="${tr.id}">
+      <span class="wave-icon">${icon('wave')}</span>
+      <div class="trans-row__info"><strong>${esc(tr.name)}</strong><small>${fmtTime(tr.duration)} · used after ${countUses(tr.id)} song${countUses(tr.id) === 1 ? '' : 's'}</small></div>
+      <button class="preview-btn ${previewId === tr.id && previewAudio && !previewAudio.paused ? 'is-playing' : ''}" data-action="preview-transition" data-id="${tr.id}" type="button" aria-label="Preview ${esc(tr.name)}">${icon('play')}</button>
+      <div class="trans-row__actions">
+        <button class="icon-btn icon-btn--sm" data-action="rename-transition" data-id="${tr.id}" type="button" aria-label="Rename ${esc(tr.name)}" title="Rename">${icon('edit')}</button>
+        <button class="icon-btn icon-btn--sm icon-btn--danger" data-action="delete-transition" data-id="${tr.id}" type="button" aria-label="Delete ${esc(tr.name)}" title="Delete">${icon('trash')}</button>
       </div>
-      <div class="hero-actions">
-        <button class="btn btn--light btn--lg" data-action="play-station" data-id="${st.id}" type="button">${icon(live ? 'pause' : 'play')}<span>${playLabel}</span></button>
-        <button class="btn btn--ghost" data-action="add-tracks" data-id="${st.id}" type="button">${icon('plus')}Add songs</button>
-        <button class="btn btn--ghost" data-action="edit-station" data-id="${st.id}" type="button">${icon('settings')}Settings</button>
+    </div>`).join('');
+
+  return `<section class="view page">
+    <header class="page-head">
+      <div><p class="eyebrow">DJ links &amp; custom handovers</p><h1>Transitions</h1><p class="page-sub">Pick what plays after each song. Choose from your library, or upload / record a brand-new link for one exact song.</p></div>
+      <div class="head-actions">
+        <button class="btn btn--ghost" data-action="upload-transitions" type="button">${icon('upload')}Upload transitions</button>
+        <button class="btn btn--primary" data-action="new-station" type="button">${icon('plus')}New station</button>
       </div>
-      <div class="hero-status ${live ? 'is-live' : ''}"><i></i>${live ? `Playing ${player._currentTrack()?.title || ''}${player.transitionId ? ' · DJ link' : ''}` : current ? 'Paused — pick up where you left off' : 'Ready when you are'}</div>
-    </div>
-  </section>`;
+    </header>
 
-  const list = tracks.length
-    ? `<div class="tracks">${tracks.map((track, i) => trackRowHTML(st, track, i, tracks.length)).join('')}</div>`
-    : `<div class="empty-state"><div class="empty-state__icon">${icon('music')}</div><h3>This station is quiet.</h3><p>Add songs from your library or upload fresh audio. Then tap “After this song” to choose a custom transition.</p><div class="empty-actions"><button class="btn btn--primary" data-action="add-tracks" data-id="${st.id}" type="button">${icon('plus')}Add from library</button><button class="btn btn--ghost" data-action="upload-tracks" data-station="${st.id}" type="button">${icon('upload')}Upload songs</button></div></div>`;
+    ${state.stations.length > 1 ? `<div class="tabs">${tabs}</div>` : ''}
+    ${handovers}
 
-  return `<section class="view">
-    ${head}
-    ${picker}
-    ${hero}
     <div class="section-head">
-      <div><p class="eyebrow">In rotation</p><h3>${tracks.length} song${tracks.length === 1 ? '' : 's'} on ${esc(st.name)}</h3></div>
-      <span class="section-head__note">Tap any transition pill to customise it</span>
+      <div><p class="eyebrow">Voice &amp; drops</p><h3>Transition library</h3></div>
+      <span class="section-head__note">${state.transitions.length} link${state.transitions.length === 1 ? '' : 's'}</span>
     </div>
-    ${list}
-    <p class="fine-print">${icon('sparkles')}Every song has its own handover. Tap <strong>After this song</strong> to pick a link, upload a brand-new one, or change how it blends into the next track.</p>
+
+    <div class="recorder ${recording ? 'is-recording' : ''}" id="recorder">
+      <div class="recorder__icon">${icon('mic')}</div>
+      <div class="recorder__body">
+        <strong>Record a custom DJ link</strong>
+        <span id="recorderStatus">${esc(ui.recorderNote || 'Ready when you are — 6 to 12 seconds of voice works best.')}</span>
+      </div>
+      <div class="recorder__actions">
+        <button class="btn btn--primary ${recording ? 'is-recording' : ''}" id="recordBtn" data-action="record-toggle" type="button">${icon(recording ? 'stop' : 'mic')}<span>${recording ? 'Stop recording' : 'Start recording'}</span></button>
+        <span class="rec-timer" id="recTimer">${fmtTime(ui.recElapsed)}</span>
+      </div>
+    </div>
+
+    ${state.transitions.length ? `<div class="trans-list">${transRows}</div>` : `<div class="empty-state"><div class="empty-state__icon">${icon('wave')}</div><h3>No transitions yet</h3><p>Upload a voice clip or sound effect, or record one with your mic above.</p></div>`}
+
+    <p class="fine-print">${icon('sparkles')}Overlay fades the song down while the link talks over the outro. Between songs lets the song finish, plays the link, then starts the next track.</p>
   </section>`;
+}
+
+function countUses(trId) {
+  let n = 0;
+  state.stations.forEach((st) => st.trackIds.forEach((tid) => { if (transitionAfter(st, tid) === trId) n++; }));
+  return n;
 }
 
 // ---------------------------------------------------------------------------
@@ -288,124 +433,48 @@ function renderStationsView() {
 // ---------------------------------------------------------------------------
 
 function libRowHTML(t) {
-  const isPlaying = player.singleTrackId === t.id && player.playing;
   const stations = stationsContaining(t.id);
-  return `<div class="lib-row">
-    <button class="row-play" data-action="play-track" data-id="${t.id}" type="button" aria-label="Play ${esc(t.title)}">${isPlaying ? '<span class="eq"><i></i><i></i><i></i></span>' : icon('play')}</button>
-    ${coverHTML(t, 'cover--md')}
-    <div class="lib-info"><strong>${esc(t.title)}</strong><span>${esc(t.artist)}</span></div>
-    <span class="tag">${esc(t.genre || 'Track')}</span>
-    <span class="lib-duration">${fmtTime(t.duration)}</span>
-    <div class="lib-stations">${stations.length ? stations.map((s) => {
+  const playing = player.singleTrackId === t.id && player.playing;
+  return `<div class="lib-row" data-lib-track="${t.id}">
+    <button class="preview-btn ${playing ? 'is-playing' : ''}" data-action="play-library" data-id="${t.id}" type="button" aria-label="Play ${esc(t.title)}">${icon(playing ? 'pause' : 'play')}</button>
+    <div class="lib-row__info"><strong>${esc(t.title)}</strong><small>${esc(t.artist)}${t.genre ? ` · ${esc(t.genre)}` : ''} · ${fmtTime(t.duration)}</small></div>
+    <div class="lib-row__chips">${stations.length ? stations.map((s) => {
       const th = THEMES[s.theme] || THEMES.ember;
-      return `<span class="station-chip" style="--a:${th.a};--b:${th.b}"><i></i>${esc(s.name)}</span>`;
-    }).join('') : '<span class="muted">Not in a station</span>'}</div>
-    <div class="lib-actions">
+      return `<span class="chip" style="--c:${th.a}"><i></i>${esc(s.name)}</span>`;
+    }).join('') : '<span class="chip">Not in a station</span>'}</div>
+    <div class="lib-row__actions">
+      <button class="icon-btn icon-btn--sm" data-action="add-to-stations" data-id="${t.id}" type="button" aria-label="Add ${esc(t.title)} to a station" title="Add to station">${icon('plus')}</button>
       <button class="icon-btn icon-btn--sm" data-action="edit-track" data-id="${t.id}" type="button" aria-label="Edit ${esc(t.title)}" title="Edit details">${icon('edit')}</button>
-      <button class="icon-btn icon-btn--sm icon-btn--danger" data-action="delete-track" data-id="${t.id}" type="button" aria-label="Delete ${esc(t.title)}" title="Delete track">${icon('trash')}</button>
+      <button class="icon-btn icon-btn--sm icon-btn--danger" data-action="delete-track" data-id="${t.id}" type="button" aria-label="Delete ${esc(t.title)}" title="Delete">${icon('trash')}</button>
     </div>
   </div>`;
 }
 
 function libraryListHTML() {
   if (!state.tracks.length) {
-    return `<div class="empty-state empty-state--hero"><div class="empty-state__icon">${icon('library')}</div><h3>Your library is empty.</h3><p>Upload songs from your device or make one in the Song Maker tab.</p><div class="empty-actions"><button class="btn btn--primary" data-action="upload-tracks" type="button">${icon('upload')}Upload songs</button><button class="btn btn--ghost" data-action="go-maker" type="button">${icon('sparkles')}Open Song Maker</button></div></div>`;
+    return `<div class="empty-state"><div class="empty-state__icon">${icon('music')}</div><h3>Your library is empty</h3><p>Upload songs from your device, or make one in the Song Maker tab.</p><div class="empty-actions"><button class="btn btn--primary" data-action="upload-tracks" type="button">${icon('upload')}Upload songs</button></div></div>`;
   }
   const q = ui.librarySearch.trim().toLowerCase();
   const list = state.tracks.filter((t) => {
     if (!q) return true;
-    const haystack = [t.title, t.artist, t.genre, ...stationsContaining(t.id).map((s) => s.name)].join(' ').toLowerCase();
-    return haystack.includes(q);
+    return [t.title, t.artist, t.genre, ...stationsContaining(t.id).map((s) => s.name)].join(' ').toLowerCase().includes(q);
   });
-  if (!list.length) return `<div class="empty-state empty-state--sm"><div class="empty-state__icon">${icon('search')}</div><h3>No tracks match “${esc(ui.librarySearch)}”.</h3><p>Try a different title, artist or genre.</p></div>`;
+  if (!list.length) return `<div class="empty-state"><div class="empty-state__icon">${icon('search')}</div><h3>No matches</h3><p>Nothing matches “${esc(ui.librarySearch)}”. Try another title or artist.</p></div>`;
   return `<div class="lib-list">${list.map(libRowHTML).join('')}</div>`;
 }
 
 function renderLibraryView() {
-  const total = state.tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
-  return `<section class="view">
+  return `<section class="view page">
     <header class="page-head">
-      <div><p class="eyebrow">Your sound</p><h1>Music library.</h1><p class="page-sub">Every song you upload or make lives here. Add them to as many stations as you like.</p></div>
+      <div><p class="eyebrow">Your sound</p><h1>Library</h1><p class="page-sub">Every song you upload or make lives here. Add them to DMENACE or DKIDS, then set their handovers in the Transitions tab.</p></div>
       <div class="head-actions"><button class="btn btn--primary" data-action="upload-tracks" type="button">${icon('upload')}Upload songs</button></div>
     </header>
-    <div class="library-toolbar">
-      <label class="search">${icon('search')}<input id="librarySearch" type="search" placeholder="Search title, artist, genre or station…" value="${esc(ui.librarySearch)}" autocomplete="off"></label>
-      <div class="toolbar-stats"><strong>${state.tracks.length}</strong> track${state.tracks.length === 1 ? '' : 's'}<span>·</span><strong>${fmtLong(total)}</strong> of audio</div>
+    <div class="lib-toolbar">
+      <label class="search">${icon('search')}<input id="librarySearch" type="search" placeholder="Search songs, artists or stations…" value="${esc(ui.librarySearch)}" autocomplete="off"></label>
+      <div class="lib-stats"><strong>${state.tracks.length}</strong> track${state.tracks.length === 1 ? '' : 's'} in your library</div>
     </div>
     <div id="libraryList">${libraryListHTML()}</div>
     <p class="fine-print">${icon('clock')}Uploaded audio is stored privately in this browser. Built-in demo tracks ship with the site so it works straight away.</p>
-  </section>`;
-}
-
-// ---------------------------------------------------------------------------
-// Transitions view
-// ---------------------------------------------------------------------------
-
-function transitionUses(trId) {
-  let count = 0;
-  state.stations.forEach((st) => {
-    st.trackIds.forEach((trackId) => {
-      if (transitionAfter(st, trackId) === trId) count++;
-    });
-  });
-  return count;
-}
-
-function waveBarsHTML(tr) {
-  const h = hashString(tr.id + tr.name);
-  return Array.from({ length: 34 }, (_, i) => {
-    const v = 18 + ((h >> (i % 24)) + i * 17) % 72;
-    return `<i style="--h:${v}%"></i>`;
-  }).join('');
-}
-
-function transitionCardHTML(tr) {
-  const uses = transitionUses(tr.id);
-  const playing = previewId === tr.id && previewAudio && !previewAudio.paused;
-  return `<article class="transition-card ${previewId === tr.id ? 'is-previewing' : ''}" data-transition-card="${tr.id}">
-    <div class="trans-art">
-      <div class="wave-bars">${waveBarsHTML(tr)}</div>
-      <button class="trans-play" data-action="preview-transition" data-id="${tr.id}" type="button" aria-label="Preview ${esc(tr.name)}">${icon(playing ? 'pause' : 'play')}</button>
-    </div>
-    <div class="trans-body">
-      <div class="trans-info"><h4>${esc(tr.name)}</h4><p>${fmtTime(tr.duration)} · used after ${uses} song${uses === 1 ? '' : 's'}</p></div>
-      <div class="trans-actions">
-        <button class="icon-btn icon-btn--sm" data-action="edit-transition" data-id="${tr.id}" type="button" aria-label="Rename ${esc(tr.name)}" title="Rename">${icon('edit')}</button>
-        <button class="icon-btn icon-btn--sm icon-btn--danger" data-action="delete-transition" data-id="${tr.id}" type="button" aria-label="Delete ${esc(tr.name)}" title="Delete">${icon('trash')}</button>
-      </div>
-    </div>
-  </article>`;
-}
-
-function renderTransitionsView() {
-  const recording = recorder?.state === 'recording';
-  const list = state.transitions.length
-    ? `<div class="transition-grid">${state.transitions.map(transitionCardHTML).join('')}</div>`
-    : `<div class="empty-state"><div class="empty-state__icon">${icon('wave')}</div><h3>No transitions yet.</h3><p>Upload a voice clip or sound effect, or record one right here with your mic.</p><div class="empty-actions"><button class="btn btn--primary" data-action="upload-transitions" type="button">${icon('upload')}Upload transitions</button></div></div>`;
-  return `<section class="view">
-    <header class="page-head">
-      <div><p class="eyebrow">DJ links &amp; drops</p><h1>Transitions.</h1><p class="page-sub">The voice links, intros and sound effects that talk up one song and hand over to the next.</p></div>
-      <div class="head-actions"><button class="btn btn--ghost" data-action="record-toggle" type="button">${icon(recording ? 'stop' : 'mic')}<span>${recording ? 'Stop recording' : 'Record voice'}</span></button><button class="btn btn--primary" data-action="upload-transitions" type="button">${icon('upload')}Upload audio</button></div>
-    </header>
-    <div class="recorder-card ${recording ? 'is-recording' : ''}" id="recorderCard">
-      <div class="recorder-card__icon">${icon('mic')}</div>
-      <div class="recorder-card__body">
-        <p class="eyebrow">Built-in mic</p>
-        <h3>Record a custom DJ link</h3>
-        <p>Talk about the song that's ending and introduce the next one. We'll save it as a transition you can drop after any song.</p>
-        <div class="recorder-status" id="recorderStatus">${esc(ui.recorderNote || 'Ready when you are. 10–15 seconds is plenty for a radio link.')}</div>
-      </div>
-      <div class="recorder-card__actions">
-        <button class="btn btn--primary ${recording ? 'is-recording' : ''}" id="recordBtn" data-action="record-toggle" type="button">${icon(recording ? 'stop' : 'mic')}<span>${recording ? 'Stop recording' : 'Start recording'}</span></button>
-        <span class="rec-timer" id="recTimer">${fmtTime(ui.recElapsed)}</span>
-      </div>
-    </div>
-    <div class="section-head">
-      <div><p class="eyebrow">Your drop library</p><h3>${state.transitions.length} transition${state.transitions.length === 1 ? '' : 's'}</h3></div>
-      <span class="section-head__note">Assign any of these to a song from its station</span>
-    </div>
-    ${list}
-    <p class="fine-print">${icon('sparkles')}To use one: open a station and tap the <strong>After this song</strong> pill under a track. You can also upload or record a custom link straight from there.</p>
   </section>`;
 }
 
@@ -424,11 +493,11 @@ function renderMakerView() {
   const presetOptions = Object.entries(PRESETS).map(([key, p]) => `<option value="${key}">${esc(p.label)}</option>`).join('') + '<option value="custom">Custom mix</option>';
   const rootOptions = ROOTS.map((r, i) => `<option value="${i}">${r}</option>`).join('');
   const scaleOptions = Object.entries(SCALES).map(([key, s]) => `<option value="${key}">${esc(s.label)}</option>`).join('');
-  const stationOptions = state.stations.map((st) => `<option value="${st.id}" ${st.id === ui.selectedStationId ? 'selected' : ''}>${esc(st.name)}</option>`).join('');
+  const stationOptions = state.stations.map((st) => `<option value="${st.id}" ${st.id === ui.activeStationId ? 'selected' : ''}>${esc(st.name)}</option>`).join('');
 
-  return `<section class="view view--maker">
+  return `<section class="view page view--maker">
     <header class="page-head">
-      <div><p class="eyebrow">Built-in studio</p><h1>Song Maker.</h1><p class="page-sub">Tap out a beat, shape a bassline and melody, then save it to your library as a real playable track.</p></div>
+      <div><p class="eyebrow">Built-in studio</p><h1>Song Maker</h1><p class="page-sub">Tap out a beat, shape a bassline and melody, then save it straight to your library or station as a real playable track.</p></div>
       <div class="head-actions">
         <button class="btn btn--ghost" id="makerRandom" type="button">${icon('sparkles')}Surprise me</button>
         <button class="btn btn--ghost" id="makerClear" type="button">${icon('trash')}Clear</button>
@@ -466,17 +535,13 @@ function renderMakerView() {
       <aside class="maker-side">
         <div class="panel maker-save">
           <p class="eyebrow">Save it</p>
-          <h3>From loop to library.</h3>
+          <h3>From loop to radio</h3>
           <p>We'll render your loop as an audio track, add it to your library, and drop it into a station if you pick one.</p>
-          <label class="field"><span>Artist name</span><input id="makerArtist" maxlength="60" value="${esc(state.brand.name || 'Airwave')}" autocomplete="off"></label>
+          <label class="field"><span>Artist name</span><input id="makerArtist" maxlength="60" value="${esc(state.brand?.name || 'Airwave')}" autocomplete="off"></label>
           <label class="field"><span>Add to station</span><select id="makerStation"><option value="">Just save to library</option>${stationOptions}</select></label>
           <button class="btn btn--primary btn--block" id="makerSave" type="button">${icon('plus')}Save to library</button>
           <button class="btn btn--ghost btn--block" id="makerExport" type="button">${icon('download')}Export WAV</button>
           <p class="maker-fine">Renders ${m.bars} bars at ${m.bpm} BPM as a 16-bit WAV.</p>
-        </div>
-        <div class="panel maker-tip">
-          <div class="tip-icon">${icon('headphones')}</div>
-          <div><strong>Try this</strong><p>Start with a preset, switch off a few hats, then add two or three lead notes. Simple loops sound best on radio.</p></div>
         </div>
       </aside>
     </div>
@@ -489,150 +554,38 @@ function renderMakerView() {
 
 function renderView() {
   if (songMaker.els) songMaker.detach();
+  const hint = $('#cornerHint');
+  if (hint) hint.classList.toggle('is-hidden', ui.view !== 'radio');
+  $$('.modes__item').forEach((b) => b.classList.toggle('is-active', b.dataset.view === ui.view));
+  $$('.modes__line i').forEach((dot, i) => dot.classList.toggle('is-on', i === VIEWS.indexOf(ui.view)));
 
-  if (ui.view === 'stations') viewRoot.innerHTML = renderStationsView();
-  else if (ui.view === 'library') viewRoot.innerHTML = renderLibraryView();
-  else if (ui.view === 'transitions') viewRoot.innerHTML = renderTransitionsView();
-  else if (ui.view === 'maker') {
+  if (ui.view === 'radio') {
+    viewRoot.innerHTML = renderRadioView();
+    positionTiles();
+    updateNowPlaying();
+  } else if (ui.view === 'transitions') {
+    viewRoot.innerHTML = renderTransitionsView();
+  } else if (ui.view === 'library') {
+    viewRoot.innerHTML = renderLibraryView();
+  } else if (ui.view === 'maker') {
     viewRoot.innerHTML = renderMakerView();
     songMaker.attach(viewRoot, { onSave: handleMakerSave, onExport: handleMakerExport });
   }
-  updateNav();
 }
 
-// ---------------------------------------------------------------------------
-// Player UI
-// ---------------------------------------------------------------------------
-
-function updatePlayerUI() {
-  const d = player.getDisplay();
-  const eyebrow = $('#playerEyebrow');
-  const title = $('#playerTitle');
-  const artist = $('#playerArtist');
-  const coverEl = $('#playerCover');
-
-  if (d.status === 'idle') {
-    eyebrow.textContent = 'READY WHEN YOU ARE';
-    title.textContent = 'Pick a station to go live';
-    artist.textContent = 'DMENACE · DKIDS · Your airwaves';
-    coverEl.className = 'cover cover--player cover--idle';
-    coverEl.removeAttribute('style');
-    coverEl.innerHTML = `<span class="cover__disc"></span>${icon('wave')}`;
-  } else if (d.inLink) {
-    eyebrow.textContent = `${d.playing ? 'ON AIR' : 'PAUSED'} · ${(d.station?.name || 'STATION').toUpperCase()} · DJ LINK`;
-    title.textContent = d.transition?.name || 'DJ link';
-    artist.textContent = `Up next · ${d.upNext?.title || 'next track'}`;
-    coverEl.className = 'cover cover--player cover--link';
-    coverEl.removeAttribute('style');
-    coverEl.innerHTML = `<span class="cover__disc"></span>${icon('wave')}`;
-  } else {
-    eyebrow.textContent = `${d.playing ? 'ON AIR' : 'PAUSED'} · ${(d.station?.name || 'LIBRARY PREVIEW').toUpperCase()}`;
-    title.textContent = d.track?.title || 'Loading…';
-    artist.textContent = `${d.track?.artist || ''}${d.station ? ` · ${d.station.name}` : ' · One-off preview'}`;
-    const [a, b, c] = coverForTrack(d.track);
-    coverEl.className = 'cover cover--player';
-    coverEl.style.setProperty('--c1', a);
-    coverEl.style.setProperty('--c2', b);
-    coverEl.style.setProperty('--c3', c);
-    coverEl.innerHTML = `<span class="cover__disc"></span><span class="cover__initials">${esc(initials(d.track?.title || ''))}</span>`;
+function setView(view) {
+  if (!VIEWS.includes(view)) view = 'radio';
+  if (view === ui.view) return;
+  if (ui.view === 'transitions' && recorder && recorder.state === 'recording') {
+    try { recorder.stop(); } catch (_) { /* ignore */ }
   }
-
-  $('#playIcon').innerHTML = `<use href="#i-${d.playing ? 'pause' : 'play'}"></use>`;
-  $('#playBtn').setAttribute('aria-label', d.playing ? 'Pause' : 'Play');
-  $('#player').classList.toggle('is-playing', d.playing);
-
-  const pct = d.duration > 0 ? clamp(d.currentTime / d.duration, 0, 1) * 100 : 0;
-  $('#progressFill').style.width = `${pct}%`;
-  $('#progress').setAttribute('aria-valuenow', String(Math.round(pct)));
-  $('#curTime').textContent = fmtTime(d.currentTime);
-  $('#durTime').textContent = fmtTime(d.duration);
-
-  const pill = $('#onAirPill');
-  pill.classList.toggle('is-live', d.playing);
-  pill.querySelector('span').textContent = d.playing ? 'ON AIR' : 'STANDBY';
-
-  const vol = $('#volumeSlider');
-  if (document.activeElement !== vol) vol.value = String(Math.round(d.baseVolume * 100));
-
-  updateRailLiveStates();
-  updateStationLiveUI(d);
-
-  document.title = d.playing
-    ? `${d.inLink ? (d.transition?.name || 'DJ link') : (d.track?.title || 'Radio')} — ${d.station?.name || 'Airwave'}`
-    : 'Airwave Studio — DMENACE & DKIDS';
-}
-
-// Update only the small live bits on the stations page so we never re-render
-// the view on every timeupdate.
-function updateStationLiveUI(d) {
-  if (ui.view !== 'stations') return;
-  const st = selectedStation();
-  if (!st) return;
-
-  const heroBtn = document.querySelector('.station-hero [data-action="play-station"]');
-  if (heroBtn) {
-    const current = d.station && heroBtn.dataset.id === d.station.id;
-    const label = current ? (d.playing ? 'Pause station' : 'Resume station') : 'Play station';
-    heroBtn.innerHTML = `${icon(current && d.playing ? 'pause' : 'play')}<span>${label}</span>`;
-  }
-  const heroStatus = document.querySelector('.hero-status');
-  if (heroStatus) {
-    const live = d.station?.id === st.id && d.playing;
-    const current = d.station?.id === st.id;
-    heroStatus.classList.toggle('is-live', live);
-    heroStatus.innerHTML = `<i></i>${live ? `Playing ${esc(d.inLink ? (d.transition?.name || 'DJ link') : (d.track?.title || ''))}${d.inLink ? '' : ''}` : current ? 'Paused — pick up where you left off' : 'Ready when you are'}`;
-  }
-  const kicker = document.querySelector('.hero-kicker');
-  if (kicker) {
-    const live = d.station?.id === st.id && d.playing;
-    kicker.innerHTML = `<i></i>${live ? 'On air now' : 'Station'} · ${esc(MODE_LABELS[modeAfter(st, st.trackIds[0])] || 'Overlay')} handovers`;
-  }
-  $$('.station-pick').forEach((card) => {
-    const id = card.dataset.stationCard;
-    const station = getStation(id);
-    const live = d.station?.id === id && d.playing;
-    card.classList.toggle('is-live', live);
-    const btn = card.querySelector('.station-pick__play');
-    if (btn) {
-      btn.innerHTML = icon(live ? 'pause' : 'play');
-      btn.setAttribute('aria-label', `${live ? 'Pause' : 'Play'} ${station?.name || 'station'}`);
-    }
-  });
-  $$('.track-row').forEach((row) => {
-    const trackId = row.dataset.trackRow;
-    const idx = st.trackIds.indexOf(trackId);
-    const current = d.station?.id === st.id && d.index === idx;
-    row.classList.toggle('is-current', current);
-    const playBtn = row.querySelector('.track-play');
-    if (playBtn) {
-      const playing = current && d.playing;
-      playBtn.innerHTML = playing
-        ? '<span class="eq"><i></i><i></i><i></i></span>'
-        : `<span class="track-num">${String(idx + 1).padStart(2, '0')}</span>${icon('play')}`;
-      playBtn.setAttribute('aria-label', `${playing ? 'Pause' : 'Play'} ${getTrack(trackId)?.title || ''}`);
-    }
-  });
-}
-
-player.onUpdate = updatePlayerUI;
-player.onTrackChange = () => {
-  if (ui.view === 'stations') renderView();
-  else if (ui.view === 'library') {
-    const list = $('#libraryList');
-    if (list) list.innerHTML = libraryListHTML();
-  }
-  updatePlayerUI();
-};
-player.onError = (msg) => toast(msg, 'error');
-player.onBeforePlay = () => {
-  if (songMaker.playing) songMaker.stop();
   stopPreview();
-};
-songMaker.onBeforePlay = () => {
-  if (player.playing) player.pause();
-  stopPreview();
-};
-songMaker.onError = (msg) => toast(msg, 'error');
+  if (songMaker.els) songMaker.detach();
+  ui.view = view;
+  if (view === 'transitions') ui.transStationId = ui.activeStationId;
+  renderView();
+  window.scrollTo({ top: 0 });
+}
 
 // ---------------------------------------------------------------------------
 // Preview + voice recorder
@@ -640,11 +593,12 @@ songMaker.onError = (msg) => toast(msg, 'error');
 
 function updatePreviewButtons() {
   $$('[data-action="preview-transition"]').forEach((btn) => {
+    if (!btn.dataset.id) return;
     const active = previewId === btn.dataset.id && previewAudio && !previewAudio.paused;
     btn.innerHTML = icon(active ? 'pause' : 'play');
     btn.classList.toggle('is-playing', !!active);
   });
-  $$('[data-transition-card]').forEach((card) => card.classList.toggle('is-previewing', card.dataset.transitionCard === previewId));
+  $$('[data-trans-row]').forEach((row) => row.classList.toggle('is-previewing', row.dataset.transRow === previewId));
 }
 
 function stopPreview() {
@@ -661,6 +615,7 @@ function stopPreview() {
 }
 
 async function previewTransition(id) {
+  if (!id) return;
   if (previewId === id && previewAudio && !previewAudio.paused) {
     stopPreview();
     return;
@@ -707,13 +662,11 @@ function updateRecorderUI() {
     btn.innerHTML = active ? `${icon('stop')}<span>Stop recording</span>` : `${icon('mic')}<span>Start recording</span>`;
   }
   const status = $('#recorderStatus');
-  if (status) status.textContent = active ? 'Recording… talk naturally, then hit stop.' : (ui.recorderNote || 'Ready when you are. 10–15 seconds is plenty for a radio link.');
+  if (status) status.textContent = active ? 'Recording… talk naturally, then hit stop.' : (ui.recorderNote || 'Ready when you are — 6 to 12 seconds of voice works best.');
   const timer = $('#recTimer');
   if (timer) timer.textContent = fmtTime(ui.recElapsed);
-  const card = $('#recorderCard');
+  const card = $('#recorder');
   if (card) card.classList.toggle('is-recording', active);
-  const headBtn = document.querySelector('.head-actions [data-action="record-toggle"]');
-  if (headBtn) headBtn.innerHTML = `${icon(active ? 'stop' : 'mic')}<span>${active ? 'Stop recording' : 'Record voice'}</span>`;
 }
 
 async function toggleRecording() {
@@ -792,11 +745,10 @@ async function handleRecordingStop() {
     state.transitions.push({ id, name: `Recorded link ${n}`, duration, src: { kind: 'idb', key }, createdAt: Date.now() });
     saveState();
     recChunks = [];
-    ui.recorderNote = `Saved as “Recorded link ${n}”. Rename it or assign it after any song.`;
-    renderRail();
+    ui.recorderNote = `Saved as “Recorded link ${n}”. Choose it after any song above.`;
     if (ui.view === 'transitions') renderView();
     else updateRecorderUI();
-    toast('Voice link saved. Assign it after any song in a station.', 'success');
+    toast('Voice link saved. Assign it after any song in Transitions.', 'success');
   } catch (err) {
     console.error(err);
     recChunks = [];
@@ -816,7 +768,7 @@ async function handleMakerSave() {
   const stationEl = $('#makerStation');
   const btn = $('#makerSave');
   const title = (titleEl?.value || '').trim() || 'Untitled track';
-  const artist = (artistEl?.value || '').trim() || state.brand.name || 'Airwave';
+  const artist = (artistEl?.value || '').trim() || state.brand?.name || 'Airwave';
   const stationId = stationEl?.value || '';
   if (btn?.disabled) return;
   const original = btn?.innerHTML || '';
@@ -834,7 +786,6 @@ async function handleMakerSave() {
     if (stationId && getStation(stationId)) addTrackToStation(stationId, id);
     saveState();
     songMaker.stop();
-    renderRail();
     renderView();
     toast(stationId ? `Saved “${title}” and added it to ${getStation(stationId).name}.` : `Saved “${title}” to your library.`, 'success');
   } catch (err) {
@@ -863,19 +814,19 @@ async function handleMakerExport() {
 }
 
 // ---------------------------------------------------------------------------
-// Modal infrastructure
+// Modals
 // ---------------------------------------------------------------------------
 
-function showModal(html, { onClose = null, wide = false } = {}) {
+function showModal(html, { onClose = null } = {}) {
   modalOnClose = onClose;
-  modalRoot.innerHTML = `<div class="modal-backdrop" data-close></div><div class="modal ${wide ? 'modal--wide' : ''}" role="dialog" aria-modal="true">${html}</div>`;
+  modalRoot.innerHTML = `<div class="modal-backdrop" data-close></div><div class="modal" role="dialog" aria-modal="true">${html}</div>`;
   modalRoot.classList.add('is-open');
   modalRoot.setAttribute('aria-hidden', 'false');
   document.body.classList.add('modal-open');
   requestAnimationFrame(() => {
     const m = modalRoot.querySelector('.modal');
     if (m) m.classList.add('is-in');
-    const focusable = modalRoot.querySelector('.modal input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="file"]), .modal select, .modal textarea, .modal button:not([data-close])');
+    const focusable = modalRoot.querySelector('.modal input:not([type="hidden"]):not([type="radio"]):not([type="checkbox"]):not([type="file"]), .modal select, .modal button:not([data-close])');
     if (focusable) focusable.focus({ preventScroll: true });
   });
 }
@@ -891,7 +842,7 @@ function closeModal() {
   if (cb) cb();
 }
 
-function confirmDialog({ title, message, confirmLabel = 'Delete', danger = true }) {
+function confirmDialog({ title, message, confirmLabel = 'Delete' }) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => {
@@ -902,311 +853,81 @@ function confirmDialog({ title, message, confirmLabel = 'Delete', danger = true 
     };
     showModal(`
       <div class="modal-head">
-        <div><p class="eyebrow">${danger ? 'Please confirm' : 'One moment'}</p><h3>${esc(title)}</h3></div>
+        <div><p class="eyebrow">Please confirm</p><h3>${esc(title)}</h3></div>
         <button class="icon-btn modal-x" data-close type="button" aria-label="Close">${icon('x')}</button>
       </div>
       <div class="modal-body"><p class="confirm-text">${esc(message)}</p></div>
-      <div class="modal-foot"><span></span><div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Cancel</button><button class="btn ${danger ? 'btn--danger' : 'btn--primary'}" id="confirmOk" type="button">${esc(confirmLabel)}</button></div></div>
+      <div class="modal-foot"><span></span><div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Cancel</button><button class="btn btn--danger" id="confirmOk" type="button">${esc(confirmLabel)}</button></div></div>
     `, { onClose: () => { if (!settled) { settled = true; resolve(false); } } });
     $('#confirmOk')?.addEventListener('click', () => finish(true));
   });
 }
 
-// ---------------------------------------------------------------------------
-// Handover modal — the per-song custom transition editor
-// ---------------------------------------------------------------------------
-
-function openHandoverModal(trackId, opts = {}) {
-  const st = selectedStation();
-  const track = getTrack(trackId);
-  if (!st || !track) return;
-  const nextIndex = (st.trackIds.indexOf(trackId) + 1) % Math.max(1, st.trackIds.length);
-  const nextTrack = st.trackIds.length > 1 ? getTrack(st.trackIds[nextIndex]) : null;
-  const isLast = st.trackIds.indexOf(trackId) === st.trackIds.length - 1;
-
-  const hasExplicit = Object.prototype.hasOwnProperty.call(st.transitions, trackId);
-  const explicitVal = hasExplicit ? st.transitions[trackId] : undefined;
-  let selectedValue;
-  if (opts.preselect) selectedValue = opts.preselect;
-  else if (!hasExplicit) selectedValue = '__default__';
-  else selectedValue = explicitVal || '';
-  const modeOverride = st.transitionModes?.[trackId];
-  const selectedMode = opts.mode || modeOverride || 'default';
-
-  const defaultTr = st.defaultTransitionId ? getTransition(st.defaultTransitionId) : null;
-  const defaultMode = st.transitionMode === 'between' ? 'between' : 'overlay';
-  const defaultDesc = defaultTr ? `${defaultTr.name} · ${MODE_LABELS[defaultMode]}` : 'No link — straight to the next song';
-
-  const choices = [];
-  choices.push(`<div class="choice">
-    <input type="radio" name="handover" id="handover-default" value="__default__" ${selectedValue === '__default__' ? 'checked' : ''}>
-    <label class="choice__hit" for="handover-default"><span class="choice__radio"></span><span class="choice__body"><strong>Station default</strong><small>${esc(defaultDesc)}</small></span></label>
-    <span class="choice__tag">Default</span>
-  </div>`);
-  choices.push(`<div class="choice">
-    <input type="radio" name="handover" id="handover-none" value="" ${selectedValue === '' ? 'checked' : ''}>
-    <label class="choice__hit" for="handover-none"><span class="choice__radio"></span><span class="choice__body"><strong>No transition</strong><small>Go straight into the next song</small></span></label>
-    <span class="choice__tag">Clean cut</span>
-  </div>`);
-  state.transitions.forEach((tr) => {
-    const playing = previewId === tr.id && previewAudio && !previewAudio.paused;
-    choices.push(`<div class="choice">
-      <input type="radio" name="handover" id="handover-${tr.id}" value="${tr.id}" ${selectedValue === tr.id ? 'checked' : ''}>
-      <label class="choice__hit" for="handover-${tr.id}"><span class="choice__radio"></span><span class="choice__body"><strong>${esc(tr.name)}</strong><small>${fmtTime(tr.duration)} long</small></span></label>
-      <button class="choice__play" data-action="preview-transition" data-id="${tr.id}" type="button" aria-label="Preview ${esc(tr.name)}">${icon(playing ? 'pause' : 'play')}</button>
-    </div>`);
-  });
-
+function openStationModal() {
+  const themeSwatches = Object.entries(THEMES).map(([key, t]) => `<label class="checkline"><input type="radio" name="stationTheme" value="${key}" ${key === 'neon' ? 'checked' : ''}><span class="chip" style="--c:${t.a}"><i></i>${esc(t.label)}</span></label>`).join('');
   showModal(`
     <div class="modal-head">
-      <div>
-        <p class="eyebrow">${esc(st.name)} · custom handover</p>
-        <h3>After “${esc(track.title)}”</h3>
-        <p class="modal-sub">${nextTrack ? `Pick what plays before <strong>${esc(nextTrack.title)}</strong> starts.` : 'This is the only song in the station, so the link plays when it loops.'}</p>
-      </div>
-      <button class="icon-btn modal-x" data-close type="button" aria-label="Close">${icon('x')}</button>
-    </div>
-    <form id="handoverForm">
-      <div class="modal-body">
-        <div class="choice-list" id="handoverChoices">${choices.join('')}</div>
-        <p class="field-label">How the handover plays</p>
-        <div class="segmented">
-          <label class="segmented__opt"><input type="radio" name="handoverMode" value="default" ${selectedMode === 'default' ? 'checked' : ''}><span>Station setting</span></label>
-          <label class="segmented__opt"><input type="radio" name="handoverMode" value="overlay" ${selectedMode === 'overlay' ? 'checked' : ''}><span>Overlay · duck outro</span></label>
-          <label class="segmented__opt"><input type="radio" name="handoverMode" value="between" ${selectedMode === 'between' ? 'checked' : ''}><span>Between songs</span></label>
-        </div>
-        <div class="new-link-box">
-          <p class="eyebrow">Add a custom link just for this song</p>
-          <div class="new-link-grid">
-            <input class="new-link-input" id="newLinkName" maxlength="70" placeholder="Name it, e.g. Intro into ${esc(nextTrack?.title || 'the next song')}" autocomplete="off" aria-label="New transition name">
-            <label class="file-pill">${icon('upload')}<span>Choose audio</span><input type="file" id="newLinkFile" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.opus,.weba,.webm,.aif,.aiff" hidden></label>
-          </div>
-          <div class="new-link-actions">
-            <span class="file-name" id="newLinkFileName">No file chosen yet</span>
-            <button class="btn btn--primary btn--sm" id="newLinkUpload" type="button" disabled>${icon('upload')}Upload &amp; use</button>
-            <button class="btn btn--ghost btn--sm" id="newLinkRecord" type="button">${icon('mic')}Record voice</button>
-          </div>
-          <p>Upload an MP3, WAV, M4A, OGG or FLAC clip — we'll save it to your transitions and select it for this song. Recording opens the Transitions tab.</p>
-        </div>
-      </div>
-      <div class="modal-foot">
-        <span class="form-note">${icon('wave')} Tip: 6–12 seconds of voice works best over an outro.</span>
-        <div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Cancel</button><button class="btn btn--primary" type="submit">Save handover</button></div>
-      </div>
-    </form>
-  `, { wide: true });
-
-  const modal = modalRoot.querySelector('.modal');
-  const fileInput = modal.querySelector('#newLinkFile');
-  const nameInput = modal.querySelector('#newLinkName');
-  const fileNameEl = modal.querySelector('#newLinkFileName');
-  const uploadBtn = modal.querySelector('#newLinkUpload');
-  let chosenFile = null;
-
-  fileInput.addEventListener('change', () => {
-    chosenFile = fileInput.files?.[0] || null;
-    if (chosenFile && !isAudioFile(chosenFile)) {
-      toast('That file is not audio. Pick an MP3, WAV, M4A, OGG or FLAC.', 'error');
-      chosenFile = null;
-      fileInput.value = '';
-    }
-    fileNameEl.textContent = chosenFile ? chosenFile.name : 'No file chosen yet';
-    if (chosenFile && !nameInput.value.trim()) nameInput.value = prettyFilename(chosenFile.name);
-    uploadBtn.disabled = !chosenFile;
-  });
-
-  uploadBtn.addEventListener('click', async () => {
-    if (!chosenFile || uploadBtn.disabled) return;
-    const name = nameInput.value.trim() || prettyFilename(chosenFile.name);
-    uploadBtn.disabled = true;
-    uploadBtn.innerHTML = `${icon('wave')}Uploading…`;
-    try {
-      const id = uid('ts');
-      const key = `trans:${id}`;
-      await putAudio(key, chosenFile);
-      const url = URL.createObjectURL(chosenFile);
-      let duration = 0;
-      try {
-        duration = await readDuration(url);
-      } catch (_) {
-        throw new Error('Unsupported or unreadable audio file');
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-      state.transitions.push({ id, name, duration, src: { kind: 'idb', key }, createdAt: Date.now() });
-      saveState();
-      renderRail();
-      if (ui.view === 'transitions') renderView();
-      toast(`“${name}” added and selected for “${track.title}”.`, 'success');
-      const modeNow = modal.querySelector('input[name="handoverMode"]:checked')?.value || 'default';
-      openHandoverModal(trackId, { preselect: id, mode: modeNow });
-    } catch (err) {
-      console.error(err);
-      toast(`Could not add that audio: ${err.message}`, 'error');
-      uploadBtn.disabled = false;
-      uploadBtn.innerHTML = `${icon('upload')}Upload & use`;
-    }
-  });
-
-  modal.querySelector('#newLinkRecord').addEventListener('click', async () => {
-    closeModal();
-    setView('transitions');
-    setTimeout(() => toggleRecording(), 320);
-  });
-
-  modal.querySelector('#handoverForm').addEventListener('submit', (e) => {
-    e.preventDefault();
-    const value = modal.querySelector('input[name="handover"]:checked')?.value ?? '__default__';
-    const mode = modal.querySelector('input[name="handoverMode"]:checked')?.value || 'default';
-    setSongTransition(st, trackId, value, mode);
-    closeModal();
-    renderRail();
-    renderView();
-    const trId = transitionAfter(st, trackId);
-    const tr = trId ? getTransition(trId) : null;
-    toast(tr ? `After “${track.title}”: ${tr.name} · ${MODE_LABELS[modeAfter(st, trackId)]}` : `No transition after “${track.title}”.`, 'success');
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Other modals
-// ---------------------------------------------------------------------------
-
-function openHelpModal() {
-  showModal(`
-    <div class="modal-head">
-      <div><p class="eyebrow">Quick start</p><h3>How to add audio</h3></div>
-      <button class="icon-btn modal-x" data-close type="button" aria-label="Close">${icon('x')}</button>
-    </div>
-    <div class="modal-body">
-      <ol class="help-steps">
-        <li><span>1</span><div><strong>Add songs</strong><p>Hit <em>Add audio</em> or open <em>Library → Upload songs</em>. Pick one or several audio files. Titles come from filenames like <code>Artist - Song.mp3</code>.</p></div></li>
-        <li><span>2</span><div><strong>Give each song a handover</strong><p>In a station, tap the <em>After this song</em> pill on any track. Choose a transition, or upload/record a brand-new custom link right there.</p></div></li>
-        <li><span>3</span><div><strong>Pick the blend</strong><p><em>Overlay</em> fades the song down while the link talks over the outro. <em>Between songs</em> lets the song finish, plays the link, then starts the next track.</p></div></li>
-        <li><span>4</span><div><strong>Go live</strong><p>Press play on the station. Use <em>Next</em> to trigger the same transition handover manually.</p></div></li>
-      </ol>
-      <p class="form-note">${icon('clock')}Audio you upload here is stored privately in this browser. To make a station public for every visitor, its audio needs to be built into the site files — send the songs over and they can be wired in.</p>
-    </div>
-    <div class="modal-foot"><span></span><div class="modal-foot__right"><button class="btn btn--primary" data-close type="button">Got it</button></div></div>
-  `);
-}
-
-function openStationModal(stationId = null) {
-  const existing = stationId ? getStation(stationId) : null;
-  const isEdit = !!existing;
-  const st = existing || { name: '', description: '', theme: 'lime', defaultTransitionId: null, transitionMode: 'overlay', loop: true };
-  const themeSwatches = Object.entries(THEMES).map(([key, t]) => `<label class="theme-swatch"><input type="radio" name="stationTheme" value="${key}" ${st.theme === key ? 'checked' : ''}><span class="theme-swatch__dot" style="--a:${t.a};--b:${t.b}"></span><span class="theme-swatch__name">${esc(t.label)}</span></label>`).join('');
-  const transOpts = `<option value="">No default transition</option>${state.transitions.map((t) => `<option value="${t.id}" ${st.defaultTransitionId === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}`;
-  showModal(`
-    <div class="modal-head">
-      <div><p class="eyebrow">${isEdit ? 'Station settings' : 'New frequency'}</p><h3>${isEdit ? 'Edit station' : 'Create a station'}</h3></div>
+      <div><p class="eyebrow">New frequency</p><h3>Create a station</h3></div>
       <button class="icon-btn modal-x" data-close type="button" aria-label="Close">${icon('x')}</button>
     </div>
     <form id="stationForm">
       <div class="modal-body">
-        <label class="field"><span>Station name</span><input id="stName" maxlength="40" required placeholder="e.g. Sunday Soul Club" value="${esc(st.name)}" autocomplete="off"></label>
-        <label class="field"><span>Description</span><textarea id="stDesc" rows="2" maxlength="160" placeholder="What does this station feel like?">${esc(st.description || '')}</textarea></label>
-        <div class="field"><span>Colour theme</span><div class="theme-swatches">${themeSwatches}</div></div>
-        <div class="form-grid">
-          <label class="field"><span>Default transition</span><select id="stDefault">${transOpts}</select></label>
-          <label class="field"><span>When a song ends</span><select id="stMode"><option value="overlay" ${st.transitionMode === 'overlay' ? 'selected' : ''}>Overlay / duck the outro</option><option value="between" ${st.transitionMode === 'between' ? 'selected' : ''}>Play fully between songs</option></select></label>
-        </div>
-        <label class="checkline"><input type="checkbox" id="stLoop" ${st.loop !== false ? 'checked' : ''}><span><strong>Loop the station</strong><small>After the last song, wrap back to the first and keep the radio running.</small></span></label>
-        <p class="form-note">Each song can override these settings with its own <em>After this song</em> pill. Overlay is best for DJ voice links; between songs is best for station IDs and sound effects.</p>
+        <label class="field"><span>Station name</span><input id="stName" maxlength="24" required placeholder="e.g. NIGHT SHIFT" autocomplete="off"></label>
+        <label class="field"><span>Tagline</span><input id="stDesc" maxlength="90" placeholder="One line about the vibe" autocomplete="off"></label>
+        <div class="field"><span>Colour</span><div class="form-grid">${themeSwatches}</div></div>
+        <label class="checkline"><input type="checkbox" id="stLoop" checked><span><strong>Loop station</strong><small>wrap back to the first song</small></span></label>
       </div>
-      <div class="modal-foot modal-foot--between">
-        ${isEdit ? `<button class="btn btn--danger-ghost" id="stDelete" type="button">${icon('trash')}Delete station</button>` : '<span></span>'}
-        <div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Cancel</button><button class="btn btn--primary" type="submit">${isEdit ? 'Save changes' : 'Create station'}</button></div>
-      </div>
+      <div class="modal-foot"><span></span><div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Cancel</button><button class="btn btn--primary" type="submit">Create station</button></div></div>
     </form>
   `);
-  const modal = modalRoot.querySelector('.modal');
-  modal.querySelector('#stationForm').addEventListener('submit', (e) => {
+  modalRoot.querySelector('#stationForm').addEventListener('submit', (e) => {
     e.preventDefault();
-    const name = modal.querySelector('#stName').value.trim();
-    if (!name) { modal.querySelector('#stName').focus(); return; }
-    const data = {
-      name,
-      description: modal.querySelector('#stDesc').value.trim(),
-      theme: modal.querySelector('input[name="stationTheme"]:checked')?.value || 'lime',
-      defaultTransitionId: modal.querySelector('#stDefault').value || null,
-      transitionMode: modal.querySelector('#stMode').value === 'between' ? 'between' : 'overlay',
-      loop: modal.querySelector('#stLoop').checked,
+    const name = modalRoot.querySelector('#stName').value.trim().toUpperCase();
+    if (!name) { modalRoot.querySelector('#stName').focus(); return; }
+    const newSt = {
+      id: uid('st'), name,
+      description: modalRoot.querySelector('#stDesc').value.trim(),
+      theme: modalRoot.querySelector('input[name="stationTheme"]:checked')?.value || 'neon',
+      defaultTransitionId: null, transitionMode: 'overlay', loop: modalRoot.querySelector('#stLoop').checked,
+      trackIds: [], transitions: {}, transitionModes: {},
     };
-    if (existing) {
-      Object.assign(existing, data);
-    } else {
-      const newSt = { id: uid('st'), ...data, trackIds: [], transitions: {}, transitionModes: {} };
-      state.stations.push(newSt);
-      ui.selectedStationId = newSt.id;
-      state.settings.selectedStationId = newSt.id;
-    }
+    state.stations.push(newSt);
+    ui.activeStationId = newSt.id;
+    ui.transStationId = newSt.id;
+    state.settings.selectedStationId = newSt.id;
     saveState();
     closeModal();
-    renderRail();
-    ui.view = 'stations';
     renderView();
-    toast(existing ? `“${name}” updated.` : `“${name}” is on the air. Add some songs.`, 'success');
-  });
-  modal.querySelector('#stDelete')?.addEventListener('click', async () => {
-    const ok = await confirmDialog({
-      title: `Delete “${st.name}”?`,
-      message: 'The station and its queue will be removed. Your songs and transitions stay in your library.',
-      confirmLabel: 'Delete station',
-    });
-    if (!ok) return;
-    if (player.stationId === st.id) player.stop();
-    deleteStation(st.id);
-    ui.selectedStationId = state.settings.selectedStationId || state.stations[0]?.id || null;
-    renderRail();
-    ui.view = 'stations';
-    renderView();
-    toast('Station deleted.', 'info');
+    toast(`“${name}” is on the air. Add songs from the Library tab.`, 'success');
   });
 }
 
-function openAddTracksModal(stationId) {
-  const st = getStation(stationId);
-  if (!st) return;
-  const available = state.tracks.filter((t) => !st.trackIds.includes(t.id));
-  const body = available.length
-    ? `<div class="pick-list">${available.map((t) => `<label class="pick-row"><input type="checkbox" value="${t.id}"><span class="pick-check">${icon('check')}</span>${coverHTML(t, 'cover--sm')}<span class="pick-info"><strong>${esc(t.title)}</strong><small>${esc(t.artist)} · ${fmtTime(t.duration)}</small></span></label>`).join('')}</div>`
-    : `<div class="empty-state empty-state--sm"><div class="empty-state__icon">${icon('check')}</div><h3>Every library song is already here.</h3><p>Upload something new to keep this station growing.</p></div>`;
+function openAddToStationsModal(trackId) {
+  const t = getTrack(trackId);
+  if (!t) return;
+  const rows = state.stations.map((st) => `<label class="checkline"><input type="checkbox" value="${st.id}" ${st.trackIds.includes(trackId) ? 'checked' : ''}><span><strong>${esc(st.name)}</strong><small>${st.trackIds.length} song${st.trackIds.length === 1 ? '' : 's'}</small></span></label>`).join('');
   showModal(`
     <div class="modal-head">
-      <div><p class="eyebrow">${esc(st.name)}</p><h3>Add songs from your library</h3></div>
+      <div><p class="eyebrow">${esc(t.title)}</p><h3>Add to stations</h3></div>
       <button class="icon-btn modal-x" data-close type="button" aria-label="Close">${icon('x')}</button>
     </div>
-    <div class="modal-body">${body}</div>
-    <div class="modal-foot modal-foot--between">
-      <button class="btn btn--ghost" id="pickUpload" type="button">${icon('upload')}Upload new songs</button>
-      <div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Cancel</button><button class="btn btn--primary" id="pickAdd" type="button" ${available.length ? 'disabled' : ''}>${icon('plus')}Add selected</button></div>
-    </div>
+    <form id="addForm">
+      <div class="modal-body"><div class="form-grid">${rows}</div></div>
+      <div class="modal-foot"><span></span><div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Cancel</button><button class="btn btn--primary" type="submit">Save</button></div></div>
+    </form>
   `);
-  const modal = modalRoot.querySelector('.modal');
-  const addBtn = modal.querySelector('#pickAdd');
-  const checkedIds = () => $$('input[type="checkbox"]:checked', modal).map((i) => i.value);
-  const sync = () => {
-    const n = checkedIds().length;
-    addBtn.disabled = n === 0;
-    addBtn.innerHTML = `${icon('plus')}Add ${n ? `${n} ` : ''}selected`;
-  };
-  modal.addEventListener('change', (e) => { if (e.target.matches('input[type="checkbox"]')) sync(); });
-  addBtn.addEventListener('click', () => {
-    const ids = checkedIds();
-    if (!ids.length) return;
-    ids.forEach((id) => addTrackToStation(st.id, id));
+  modalRoot.querySelector('#addForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    state.stations.forEach((st) => {
+      const box = modalRoot.querySelector(`input[type="checkbox"][value="${st.id}"]`);
+      if (!box) return;
+      if (box.checked && !st.trackIds.includes(trackId)) st.trackIds.push(trackId);
+      if (!box.checked && st.trackIds.includes(trackId)) removeTrackFromStation(st.id, trackId);
+    });
     saveState();
     closeModal();
-    ui.selectedStationId = st.id;
-    state.settings.selectedStationId = st.id;
-    renderRail();
     renderView();
-    toast(`Added ${ids.length} song${ids.length === 1 ? '' : 's'} to ${st.name}.`, 'success');
-  });
-  modal.querySelector('#pickUpload').addEventListener('click', () => {
-    closeModal();
-    openUploadModal({ kind: 'track', stationId: st.id });
+    toast('Station lineup updated.', 'success');
   });
 }
 
@@ -1222,7 +943,7 @@ function openTrackModal(id) {
       <div class="modal-body">
         <label class="field"><span>Title</span><input id="trTitle" maxlength="80" required value="${esc(t.title)}" autocomplete="off"></label>
         <label class="field"><span>Artist</span><input id="trArtist" maxlength="60" value="${esc(t.artist)}" autocomplete="off"></label>
-        <label class="field"><span>Genre</span><input id="trGenre" maxlength="30" value="${esc(t.genre || '')}" placeholder="e.g. Synthwave" autocomplete="off"></label>
+        <label class="field"><span>Genre</span><input id="trGenre" maxlength="30" value="${esc(t.genre || '')}" autocomplete="off"></label>
       </div>
       <div class="modal-foot"><span></span><div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Cancel</button><button class="btn btn--primary" type="submit">Save changes</button></div></div>
     </form>
@@ -1236,13 +957,12 @@ function openTrackModal(id) {
     t.genre = modalRoot.querySelector('#trGenre').value.trim() || 'Track';
     saveState();
     closeModal();
-    updatePlayerUI();
     renderView();
     toast('Track details updated.', 'success');
   });
 }
 
-function openTransitionModal(id) {
+function openRenameTransitionModal(id) {
   const tr = getTransition(id);
   if (!tr) return;
   showModal(`
@@ -1250,69 +970,26 @@ function openTransitionModal(id) {
       <div><p class="eyebrow">Transition</p><h3>Rename transition</h3></div>
       <button class="icon-btn modal-x" data-close type="button" aria-label="Close">${icon('x')}</button>
     </div>
-    <form id="transForm">
-      <div class="modal-body">
-        <label class="field"><span>Name</span><input id="tsName" maxlength="70" required value="${esc(tr.name)}" autocomplete="off"></label>
-        <p class="form-note">A clear name like “Intro into Neon Skyline” makes it easy to spot in the handover list.</p>
-      </div>
+    <form id="renameForm">
+      <div class="modal-body"><label class="field"><span>Name</span><input id="tsName" maxlength="70" required value="${esc(tr.name)}" autocomplete="off"></label></div>
       <div class="modal-foot"><span></span><div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Cancel</button><button class="btn btn--primary" type="submit">Save name</button></div></div>
     </form>
   `);
-  modalRoot.querySelector('#transForm').addEventListener('submit', (e) => {
+  modalRoot.querySelector('#renameForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const name = modalRoot.querySelector('#tsName').value.trim();
     if (!name) return;
     tr.name = name;
     saveState();
     closeModal();
-    if (ui.view === 'stations' || ui.view === 'transitions') renderView();
+    renderView();
     toast('Transition renamed.', 'success');
   });
 }
 
-function openQueueModal() {
-  const d = player.getDisplay();
-  const st = d.station || selectedStation();
-  if (!st) {
-    showModal(`<div class="modal-head"><div><p class="eyebrow">Up next</p><h3>Nothing queued yet</h3></div><button class="icon-btn modal-x" data-close type="button" aria-label="Close">${icon('x')}</button></div><div class="modal-body"><p class="confirm-text">Pick a station and add a song, then hit play.</p></div><div class="modal-foot"><span></span><div class="modal-foot__right"><button class="btn btn--primary" data-close type="button">Close</button></div></div>`);
-    return;
-  }
-  const rows = st.trackIds.map((id, i) => {
-    const t = getTrack(id);
-    if (!t) return '';
-    const trId = transitionAfter(st, id);
-    const tr = trId ? getTransition(trId) : null;
-    const current = d.station?.id === st.id && d.index === i;
-    return `<button class="queue-modal-row ${current ? 'is-current' : ''}" data-jump="${i}" type="button">
-      <span class="queue-modal-num">${current && d.playing ? '<span class="eq"><i></i><i></i><i></i></span>' : String(i + 1).padStart(2, '0')}</span>
-      ${coverHTML(t, 'cover--sm')}
-      <span class="queue-modal-info"><strong>${esc(t.title)}</strong><small>${esc(t.artist)} · ${fmtTime(t.duration)}${tr ? ` · ${icon('wave')} ${esc(tr.name)}` : ''}</small></span>
-      ${icon('play')}
-    </button>`;
-  }).join('');
-  showModal(`
-    <div class="modal-head">
-      <div><p class="eyebrow">${esc(st.name)}</p><h3>Up next</h3></div>
-      <button class="icon-btn modal-x" data-close type="button" aria-label="Close">${icon('x')}</button>
-    </div>
-    <div class="modal-body"><div class="queue-modal-list">${rows || '<p class="confirm-text">This station has no songs yet.</p>'}</div></div>
-    <div class="modal-foot"><span class="fine-print" style="margin:0">${icon('wave')}Each song shows the link that plays after it.</span><div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Close</button></div></div>
-  `);
-  $$('[data-jump]', modalRoot).forEach((btn) => {
-    btn.addEventListener('click', async () => {
-      const idx = Number(btn.dataset.jump);
-      closeModal();
-      if (player.stationId === st.id) await player.jumpTo(idx);
-      else await player.playStation(st.id, idx);
-    });
-  });
-}
-
-function openUploadModal({ kind = 'track', stationId = '' } = {}) {
+function openUploadModal({ kind = 'track' } = {}) {
   const isTrack = kind === 'track';
-  const chosenStation = stationId || ui.selectedStationId || state.stations[0]?.id || '';
-  const stationOptions = state.stations.map((s) => `<option value="${s.id}" ${s.id === chosenStation ? 'selected' : ''}>${esc(s.name)}</option>`).join('');
-  const transOptions = state.transitions.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  const stationOptions = state.stations.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
   showModal(`
     <div class="modal-head">
       <div><p class="eyebrow">Add audio</p><h3>${isTrack ? 'Upload songs' : 'Upload transitions'}</h3></div>
@@ -1326,24 +1003,16 @@ function openUploadModal({ kind = 'track', stationId = '' } = {}) {
         <span>MP3, WAV, M4A, AAC, OGG, FLAC · multiple files welcome</span>
       </label>
       <div class="file-list" id="fileList"></div>
-      ${isTrack ? `<div class="form-grid">
-        <label class="field"><span>Add to station</span><select id="uploadStation"><option value="">Don't add to a station yet</option>${stationOptions}</select></label>
-        <label class="field"><span>Transition after each song</span><select id="uploadTransition"><option value="">Use station default</option>${transOptions}<option value="__none__">No transition — straight to next</option></select></label>
-      </div>
-      <p class="form-note">Titles come from filenames like <code>Artist - Song Title.mp3</code>. You can edit every detail in your library later.</p>` : `<p class="form-note">Give each file a clear name like <code>Intro into Neon Skyline.mp3</code>. You can rename it after uploading.</p>`}
+      ${isTrack ? `<label class="field"><span>Add to station</span><select id="uploadStation" class="sel"><option value="">Don't add to a station yet</option>${stationOptions}</select></label><p class="form-note">Titles come from filenames like <code>Artist - Song Title.mp3</code>. You can edit them in the Library.</p>` : `<p class="form-note">Give each file a clear name like <code>Intro into Neon Skyline.mp3</code>. You can rename it afterwards.</p>`}
     </div>
     <div class="modal-foot"><span></span><div class="modal-foot__right"><button class="btn btn--ghost" data-close type="button">Cancel</button><button class="btn btn--primary" id="uploadConfirm" type="button" disabled>${icon('upload')}Upload 0 ${isTrack ? 'songs' : 'transitions'}</button></div></div>
   `);
-
   const modal = modalRoot.querySelector('.modal');
   const fileInput = modal.querySelector('#fileInput');
   const dropzone = modal.querySelector('#dropzone');
   const fileList = modal.querySelector('#fileList');
   const confirmBtn = modal.querySelector('#uploadConfirm');
-  const stationSelect = modal.querySelector('#uploadStation');
-  const transSelect = modal.querySelector('#uploadTransition');
   let files = [];
-
   const syncBtn = () => {
     confirmBtn.disabled = files.length === 0;
     confirmBtn.innerHTML = `${icon('upload')}Upload ${files.length} ${isTrack ? 'song' : 'transition'}${files.length === 1 ? '' : 's'}`;
@@ -1360,60 +1029,36 @@ function openUploadModal({ kind = 'track', stationId = '' } = {}) {
   ['dragenter', 'dragover'].forEach((ev) => dropzone.addEventListener(ev, (e) => { e.preventDefault(); dropzone.classList.add('is-drag'); }));
   ['dragleave', 'drop'].forEach((ev) => dropzone.addEventListener(ev, (e) => { e.preventDefault(); dropzone.classList.remove('is-drag'); }));
   dropzone.addEventListener('drop', (e) => setFiles(e.dataTransfer?.files));
-  if (stationSelect && transSelect) {
-    const syncTrans = () => { transSelect.disabled = !stationSelect.value; };
-    stationSelect.addEventListener('change', syncTrans);
-    syncTrans();
-  }
 
   confirmBtn.addEventListener('click', async () => {
     if (!files.length || confirmBtn.disabled) return;
     confirmBtn.disabled = true;
-    const stationIdChosen = stationSelect?.value || '';
-    const transitionChoice = transSelect?.value || '';
-    let done = 0;
-    let failed = 0;
+    const stationIdChosen = isTrack ? (modal.querySelector('#uploadStation')?.value || '') : '';
+    let done = 0; let failed = 0;
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
       confirmBtn.innerHTML = `${icon('wave')}Uploading ${i + 1} of ${files.length}…`;
       try {
+        const id = uid(isTrack ? 'tr' : 'ts');
+        const key = `${isTrack ? 'track' : 'trans'}:${id}`;
+        await putAudio(key, file);
+        const url = URL.createObjectURL(file);
+        let duration = 0;
+        try {
+          duration = await readDuration(url);
+        } catch (_) {
+          throw new Error('Unsupported or unreadable audio file');
+        } finally {
+          URL.revokeObjectURL(url);
+        }
         if (isTrack) {
-          const id = uid('tr');
-          const key = `track:${id}`;
-          await putAudio(key, file);
-          const url = URL.createObjectURL(file);
-          let duration = 0;
-          try {
-            duration = await readDuration(url);
-          } catch (_) {
-            throw new Error('Unsupported or unreadable audio file');
-          } finally {
-            URL.revokeObjectURL(url);
-          }
           const meta = titleFromFilename(file.name);
-          const track = {
+          state.tracks.push({
             id, title: meta.title, artist: meta.artist, genre: 'Uploaded', duration,
             src: { kind: 'idb', key }, cover: hashString(id + file.name) % COVER_PALETTES.length, createdAt: Date.now(),
-          };
-          state.tracks.push(track);
-          if (stationIdChosen && getStation(stationIdChosen)) {
-            addTrackToStation(stationIdChosen, id);
-            if (transitionChoice === '__none__') getStation(stationIdChosen).transitions[id] = '';
-            else if (transitionChoice) getStation(stationIdChosen).transitions[id] = transitionChoice;
-          }
+          });
+          if (stationIdChosen && getStation(stationIdChosen)) addTrackToStation(stationIdChosen, id);
         } else {
-          const id = uid('ts');
-          const key = `trans:${id}`;
-          await putAudio(key, file);
-          const url = URL.createObjectURL(file);
-          let duration = 0;
-          try {
-            duration = await readDuration(url);
-          } catch (_) {
-            throw new Error('Unsupported or unreadable audio file');
-          } finally {
-            URL.revokeObjectURL(url);
-          }
           state.transitions.push({ id, name: prettyFilename(file.name), duration, src: { kind: 'idb', key }, createdAt: Date.now() });
         }
         done++;
@@ -1424,175 +1069,137 @@ function openUploadModal({ kind = 'track', stationId = '' } = {}) {
     }
     saveState();
     closeModal();
-    if (isTrack && stationIdChosen) {
-      ui.selectedStationId = stationIdChosen;
-      state.settings.selectedStationId = stationIdChosen;
-    }
-    renderRail();
-    if (ui.view === 'stations' || ui.view === 'library' || ui.view === 'transitions') renderView();
+    if (isTrack && stationIdChosen) { ui.activeStationId = stationIdChosen; ui.transStationId = stationIdChosen; state.settings.selectedStationId = stationIdChosen; }
+    renderView();
     toast(`${done} ${isTrack ? 'song' : 'transition'}${done === 1 ? '' : 's'} added${failed ? `, ${failed} failed` : ''}.`, failed ? 'error' : 'success');
   });
 }
 
 // ---------------------------------------------------------------------------
-// View event delegation
+// Event handling — view root
 // ---------------------------------------------------------------------------
 
-async function mutateStationOrder(st, mutate) {
-  const wasPlayingStation = player.stationId === st.id;
-  const currentId = wasPlayingStation ? getTrack(st.trackIds[player.index])?.id : null;
-  const pendingId = wasPlayingStation && player.pendingIndex !== null
-    ? getTrack(st.trackIds[player.pendingIndex])?.id
-    : null;
-  mutate();
-  saveState();
-  if (wasPlayingStation && currentId) {
-    const newIdx = st.trackIds.indexOf(currentId);
-    if (newIdx === -1) {
-      player.stop();
-    } else {
-      player.index = newIdx;
-      if (pendingId) {
-        const newPending = st.trackIds.indexOf(pendingId);
-        if (newPending !== -1) player.pendingIndex = newPending;
-      }
+async function uploadSongTransition(trackId, file) {
+  const st = transStation();
+  const track = getTrack(trackId);
+  if (!st || !track || !file) return;
+  if (!isAudioFile(file)) { toast('That file is not audio. Pick an MP3, WAV, M4A, OGG or FLAC.', 'error'); return; }
+  try {
+    const id = uid('ts');
+    const key = `trans:${id}`;
+    await putAudio(key, file);
+    const url = URL.createObjectURL(file);
+    let duration = 0;
+    try {
+      duration = await readDuration(url);
+    } catch (_) {
+      throw new Error('Unsupported or unreadable audio file');
+    } finally {
+      URL.revokeObjectURL(url);
     }
+    const name = prettyFilename(file.name);
+    state.transitions.push({ id, name, duration, src: { kind: 'idb', key }, createdAt: Date.now() });
+    const keepMode = st.transitionModes?.[trackId] || 'default';
+    setSongTransition(st, trackId, id, keepMode);
+    renderView();
+    toast(`“${name}” added and set as the handover after “${track.title}”.`, 'success');
+  } catch (err) {
+    console.error(err);
+    toast(`Could not add that audio: ${err.message}`, 'error');
   }
-  renderRail();
-  renderView();
 }
 
 viewRoot.addEventListener('click', async (e) => {
+  const tile = e.target.closest('[data-tile]');
+  if (tile) {
+    const id = tile.dataset.tile;
+    if (id === ui.activeStationId) await toggleRadioPlay();
+    else await selectStation(id);
+    return;
+  }
+  const tick = e.target.closest('[data-tick]');
+  if (tick) { await selectStation(tick.dataset.tick); return; }
+  const tab = e.target.closest('[data-tab-station]');
+  if (tab) { ui.transStationId = tab.dataset.tabStation; renderView(); return; }
+
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const action = el.dataset.action;
-  const st = selectedStation();
 
   switch (action) {
-    case 'new-station':
-      openStationModal(null);
-      break;
-    case 'select-station': {
-      ui.selectedStationId = el.dataset.id;
-      state.settings.selectedStationId = el.dataset.id;
-      saveState();
-      renderRail();
-      renderView();
-      break;
-    }
-    case 'play-station': {
-      const id = el.dataset.id;
-      if (player.stationId === id) await player.toggle();
-      else await player.playStation(id, 0);
-      break;
-    }
-    case 'edit-station':
-      openStationModal(el.dataset.id);
-      break;
-    case 'add-tracks':
-      openAddTracksModal(el.dataset.id || st?.id);
-      break;
-    case 'upload-tracks':
-      openUploadModal({ kind: 'track', stationId: el.dataset.station || '' });
-      break;
-    case 'upload-transitions':
-      openUploadModal({ kind: 'transition' });
-      break;
-    case 'go-maker':
-      setView('maker');
-      break;
-    case 'queue-play': {
-      if (!st) break;
-      const idx = Number(el.dataset.index);
-      if (player.stationId === st.id && player.index === idx) await player.toggle();
-      else await player.playStation(st.id, idx);
-      break;
-    }
-    case 'edit-handover': {
-      if (!st) break;
-      openHandoverModal(el.dataset.track);
-      break;
-    }
-    case 'queue-up': {
-      if (!st) break;
-      const idx = Number(el.dataset.index);
-      if (idx <= 0) break;
-      await mutateStationOrder(st, () => {
-        [st.trackIds[idx - 1], st.trackIds[idx]] = [st.trackIds[idx], st.trackIds[idx - 1]];
-      });
-      break;
-    }
-    case 'queue-down': {
-      if (!st) break;
-      const idx = Number(el.dataset.index);
-      if (idx >= st.trackIds.length - 1) break;
-      await mutateStationOrder(st, () => {
-        [st.trackIds[idx + 1], st.trackIds[idx]] = [st.trackIds[idx], st.trackIds[idx + 1]];
-      });
-      break;
-    }
-    case 'queue-remove': {
-      if (!st) break;
-      const idx = Number(el.dataset.index);
-      const trackId = st.trackIds[idx];
-      const track = getTrack(trackId);
-      if (!trackId) break;
-      if (player.stationId === st.id) player.stop();
-      removeTrackFromStation(st.id, trackId);
-      saveState();
-      renderRail();
-      renderView();
-      toast(`Removed “${track?.title || 'song'}” from ${st.name}.`, 'info');
-      break;
-    }
-    case 'play-track': {
-      const id = el.dataset.id;
-      if (player.singleTrackId === id) await player.toggle();
-      else await player.playSingle(id);
-      break;
-    }
-    case 'edit-track':
-      openTrackModal(el.dataset.id);
-      break;
-    case 'delete-track': {
-      const id = el.dataset.id;
-      const t = getTrack(id);
-      if (!t) break;
-      const ok = await confirmDialog({ title: `Delete “${t.title}”?`, message: 'This removes the song from your library and from every station. The audio file stored in this browser is deleted too.', confirmLabel: 'Delete song' });
-      if (!ok) break;
-      const current = player.stationId ? player._currentTrack() : null;
-      if (player.singleTrackId === id || current?.id === id) player.stop();
-      if (previewId === id) stopPreview();
-      deleteTrack(id);
-      renderRail();
-      renderView();
-      toast(`“${t.title}” deleted.`, 'info');
-      break;
-    }
-    case 'preview-transition':
-      await previewTransition(el.dataset.id);
-      break;
-    case 'edit-transition':
-      openTransitionModal(el.dataset.id);
-      break;
+    case 'station-prev': await stepStation(-1); break;
+    case 'station-next': await stepStation(1); break;
+    case 'radio-play': await toggleRadioPlay(); break;
+    case 'song-next': await nextSong(); break;
+    case 'song-prev': await prevSong(); break;
+    case 'new-station': openStationModal(); break;
+    case 'upload-transitions': openUploadModal({ kind: 'transition' }); break;
+    case 'upload-tracks': openUploadModal({ kind: 'track' }); break;
+    case 'preview-transition': await previewTransition(el.dataset.id); break;
+    case 'record-toggle': await toggleRecording(); break;
+    case 'rename-transition': openRenameTransitionModal(el.dataset.id); break;
     case 'delete-transition': {
-      const id = el.dataset.id;
-      const tr = getTransition(id);
+      const tr = getTransition(el.dataset.id);
       if (!tr) break;
-      const ok = await confirmDialog({ title: `Delete “${tr.name}”?`, message: 'It will be removed from every station that uses it. Songs are not affected.', confirmLabel: 'Delete transition' });
+      const ok = await confirmDialog({ title: `Delete “${tr.name}”?`, message: 'It will be removed from every song that uses it. Songs are not affected.', confirmLabel: 'Delete transition' });
       if (!ok) break;
-      if (previewId === id) stopPreview();
-      deleteTransition(id);
-      renderRail();
+      if (previewId === tr.id) stopPreview();
+      deleteTransition(tr.id);
       renderView();
       toast(`“${tr.name}” deleted.`, 'info');
       break;
     }
-    case 'record-toggle':
-      await toggleRecording();
+    case 'play-library': {
+      const id = el.dataset.id;
+      if (player.singleTrackId === id) await player.toggle();
+      else await player.playSingle(id);
+      renderView();
       break;
-    default:
+    }
+    case 'add-to-stations': openAddToStationsModal(el.dataset.id); break;
+    case 'edit-track': openTrackModal(el.dataset.id); break;
+    case 'delete-track': {
+      const t = getTrack(el.dataset.id);
+      if (!t) break;
+      const ok = await confirmDialog({ title: `Delete “${t.title}”?`, message: 'This removes the song from your library and every station. The audio stored in this browser is deleted too.', confirmLabel: 'Delete song' });
+      if (!ok) break;
+      if (player.singleTrackId === t.id || (player.stationId && player._currentTrack()?.id === t.id)) player.stop();
+      deleteTrack(t.id);
+      renderView();
+      toast(`“${t.title}” deleted.`, 'info');
       break;
+    }
+    default: break;
+  }
+});
+
+viewRoot.addEventListener('change', async (e) => {
+  const sel = e.target.closest('.handover-select');
+  if (sel) {
+    const row = sel.closest('[data-handover-track]');
+    const st = transStation();
+    if (!row || !st) return;
+    const trackId = row.dataset.handoverTrack;
+    const keepMode = st.transitionModes?.[trackId] || 'default';
+    setSongTransition(st, trackId, sel.value, keepMode);
+    renderView();
+    return;
+  }
+  const modeSel = e.target.closest('.handover-mode');
+  if (modeSel) {
+    const row = modeSel.closest('[data-handover-track]');
+    const st = transStation();
+    if (!row || !st) return;
+    const trackId = row.dataset.handoverTrack;
+    const transVal = row.querySelector('.handover-select')?.value ?? '__default__';
+    setSongTransition(st, trackId, transVal, modeSel.value);
+    renderView();
+    return;
+  }
+  const fileInput = e.target.closest('.song-upload-input');
+  if (fileInput) {
+    const file = fileInput.files?.[0];
+    if (file) await uploadSongTransition(fileInput.dataset.track, file);
   }
 });
 
@@ -1604,83 +1211,67 @@ viewRoot.addEventListener('input', (e) => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// Static listeners
-// ---------------------------------------------------------------------------
-
-$$('.nav__item').forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.view)));
-$('#brandHome').addEventListener('click', () => setView('stations'));
-$('#brandHome').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setView('stations'); } });
-$('#railNewStation').addEventListener('click', () => openStationModal(null));
-$('#railHelpBtn').addEventListener('click', openHelpModal);
-$('#quickAdd').addEventListener('click', () => openUploadModal({ kind: 'track', stationId: ui.view === 'stations' ? ui.selectedStationId : '' }));
-$('#mobileMenu').addEventListener('click', openSidebar);
-$('#mobileScrim').addEventListener('click', closeSidebar);
-
-railStationsEl.addEventListener('click', async (e) => {
-  const playBtn = e.target.closest('[data-rail-play]');
-  if (playBtn) {
-    const id = playBtn.dataset.railPlay;
-    if (player.stationId === id) await player.toggle();
-    else await player.playStation(id, 0);
-    return;
-  }
-  const main = e.target.closest('[data-rail-station]');
-  if (main) {
-    ui.selectedStationId = main.dataset.railStation;
-    state.settings.selectedStationId = ui.selectedStationId;
-    saveState();
-    closeSidebar();
-    if (ui.view !== 'stations') setView('stations');
-    else { renderRail(); renderView(); }
-  }
-});
-
-$('#playBtn').addEventListener('click', () => player.toggle());
-$('#prevBtn').addEventListener('click', () => player.prev());
-$('#nextBtn').addEventListener('click', () => player.next());
-$('#queueBtn').addEventListener('click', openQueueModal);
-$('#volumeSlider').addEventListener('input', (e) => player.setVolume(Number(e.target.value) / 100));
-
-const progressEl = $('#progress');
-progressEl.addEventListener('click', (e) => {
+// Progress seek in radio view
+viewRoot.addEventListener('click', (e) => {
+  const prog = e.target.closest('#radioProgress');
+  if (!prog) return;
   const d = player.getDisplay();
-  if (d.status !== 'track') return;
-  const rect = progressEl.getBoundingClientRect();
-  const ratio = clamp((e.clientX - rect.left) / rect.width, 0, 1);
-  player.seek(ratio * d.duration);
+  if (d.status !== 'track' || d.station?.id !== ui.activeStationId) return;
+  const rect = prog.getBoundingClientRect();
+  player.seek(clamp((e.clientX - rect.left) / rect.width, 0, 1) * d.duration);
 });
-progressEl.addEventListener('keydown', (e) => {
-  if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
-  e.preventDefault();
-  const d = player.getDisplay();
-  if (d.status === 'track') player.seek(d.currentTime + (e.key === 'ArrowRight' ? 5 : -5));
+
+// Swipe left/right on the wheel to change station
+let swipe = null;
+viewRoot.addEventListener('pointerdown', (e) => {
+  const wheel = e.target.closest('#wheel');
+  if (!wheel) return;
+  swipe = { x: e.clientX, y: e.clientY, id: e.pointerId };
 });
+window.addEventListener('pointerup', (e) => {
+  if (!swipe) return;
+  const dx = e.clientX - swipe.x;
+  const dy = e.clientY - swipe.y;
+  swipe = null;
+  if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy)) stepStation(dx < 0 ? 1 : -1);
+});
+
+// ---------------------------------------------------------------------------
+// Global listeners
+// ---------------------------------------------------------------------------
+
+$$('.modes__item').forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.view)));
 
 modalRoot.addEventListener('click', (e) => {
-  const previewBtn = e.target.closest('[data-action="preview-transition"]');
-  if (previewBtn) {
-    e.preventDefault();
-    previewTransition(previewBtn.dataset.id);
-    return;
-  }
   if (e.target.closest('[data-close]')) closeModal();
+});
+
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => { if (ui.view === 'radio') positionTiles(); }, 120);
 });
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (modalRoot.classList.contains('is-open')) closeModal();
-    else closeSidebar();
     return;
   }
-  if (e.code === 'Space' && !e.target.closest('input, textarea, select, button, a, [contenteditable="true"]')) {
+  if (e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+  if (modalRoot.classList.contains('is-open')) return;
+
+  if (ui.view === 'radio') {
+    if (e.key === 'ArrowLeft') { e.preventDefault(); stepStation(-1); return; }
+    if (e.key === 'ArrowRight') { e.preventDefault(); stepStation(1); return; }
+    if (e.code === 'Space' && !e.target.closest('button')) { e.preventDefault(); toggleRadioPlay(); return; }
+    if (e.key === 'n' || e.key === 'N') { nextSong(); return; }
+    if (e.key === 'p' || e.key === 'P') { prevSong(); return; }
+    return;
+  }
+  if (ui.view === 'maker' && e.code === 'Space' && !e.target.closest('button')) {
     e.preventDefault();
-    if (ui.view === 'maker' && songMaker.els) {
-      if (songMaker.playing) songMaker.stop();
-      else songMaker.play();
-    } else {
-      player.toggle();
-    }
+    if (songMaker.playing) songMaker.stop();
+    else songMaker.play();
   }
 });
 
@@ -1689,19 +1280,12 @@ document.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------------------
 
 function boot() {
-  const params = new URLSearchParams(location.hash.replace(/^#/, ''));
-  const hashStation = params.get('station');
-  if (hashStation && getStation(hashStation)) {
-    ui.selectedStationId = hashStation;
-    state.settings.selectedStationId = hashStation;
-  }
-  if (location.hash === '#maker') ui.view = 'maker';
-  if (!selectedStation() && state.stations[0]) ui.selectedStationId = state.stations[0].id;
-  updateNav();
-  renderRail();
+  const hash = location.hash.replace(/^#/, '');
+  if (VIEWS.includes(hash)) ui.view = hash;
+  if (!getStation(ui.activeStationId) && state.stations[0]) ui.activeStationId = state.stations[0].id;
+  ui.transStationId = ui.activeStationId;
   renderView();
-  updatePlayerUI();
 }
 
-window.__airwave = { player, songMaker, state, ui };
+window.__airwave = { player, songMaker, state, ui, selectStation, stepStation };
 boot();
