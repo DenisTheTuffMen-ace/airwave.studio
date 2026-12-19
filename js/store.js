@@ -1,16 +1,16 @@
 import { deleteAudio } from './db.js';
 import { hashString } from './utils.js';
 
-const STORAGE_KEY = 'airwave_studio_state_v1';
+const STORAGE_KEY = 'airwave_studio_state_v2';
 
 export const THEMES = {
-  neon:   { label: 'Neon',   a: '#ff3d8b', b: '#5b4dff', glow: 'rgba(255, 61, 139, .35)' },
-  sunroom:{ label: 'Sunroom',a: '#ffb347', b: '#ff5d3a', glow: 'rgba(255, 157, 71, .32)' },
-  club:   { label: 'Club',   a: '#1de0c2', b: '#4d6bff', glow: 'rgba(29, 224, 194, .28)' },
-  lime:   { label: 'Lime',   a: '#d8ff4f', b: '#2bb673', glow: 'rgba(216, 255, 79, .25)' },
-  violet: { label: 'Violet', a: '#b388ff', b: '#ff5ec4', glow: 'rgba(179, 136, 255, .3)' },
-  ember:  { label: 'Ember',  a: '#ff7a45', b: '#b21e4b', glow: 'rgba(255, 122, 69, .3)' },
-  ocean:  { label: 'Ocean',  a: '#40c9ff', b: '#2758e8', glow: 'rgba(64, 201, 255, .28)' },
+  ember:  { label: 'Ember',  a: '#ff6a3d', b: '#b3174d', glow: 'rgba(255, 106, 61, .32)' },
+  ocean:  { label: 'Ocean',  a: '#38c6ff', b: '#2c5cf0', glow: 'rgba(56, 198, 255, .3)' },
+  neon:   { label: 'Neon',   a: '#ff3d8b', b: '#5b4dff', glow: 'rgba(255, 61, 139, .32)' },
+  sunroom:{ label: 'Sunroom',a: '#ffb347', b: '#ff5d3a', glow: 'rgba(255, 157, 71, .3)' },
+  club:   { label: 'Club',   a: '#1de0c2', b: '#4d6bff', glow: 'rgba(29, 224, 194, .26)' },
+  lime:   { label: 'Lime',   a: '#d8ff4f', b: '#2bb673', glow: 'rgba(216, 255, 79, .24)' },
+  violet: { label: 'Violet', a: '#b388ff', b: '#ff5ec4', glow: 'rgba(179, 136, 255, .28)' },
 };
 
 export const COVER_PALETTES = [
@@ -31,53 +31,56 @@ export function coverForTrack(track) {
 }
 
 export function coverForStation(station) {
-  const t = THEMES[station?.theme] || THEMES.neon;
-  return [t.a, t.b, '#0d0f16'];
+  const t = THEMES[station?.theme] || THEMES.ember;
+  return [t.a, t.b, '#0b0d12'];
 }
 
 const SEED = {
-  version: 1,
+  version: 2,
   brand: { name: 'Airwave' },
   stations: [
     {
-      id: 'st-night', name: 'Night Drive', theme: 'neon',
-      description: 'Synthwave for empty highways and city lights. Windows down, volume up.',
-      trackIds: ['tr-midnight-coast', 'tr-neon-skyline'],
-      transitions: { 'tr-midnight-coast': 'ts-night-next', 'tr-neon-skyline': 'ts-night-id' },
-      defaultTransitionId: 'ts-night-id', transitionMode: 'overlay', loop: true,
+      id: 'st-dmenace', name: 'DMENACE', theme: 'ember',
+      description: 'Late-night energy. Heavy bass, sharp synths and zero skips.',
+      trackIds: ['tr-midnight-coast', 'tr-neon-skyline', 'tr-after-hours', 'tr-lights-low'],
+      transitions: {
+        'tr-midnight-coast': 'ts-dmenace-neon',
+        'tr-neon-skyline': 'ts-dmenace-after',
+        'tr-after-hours': 'ts-dmenace-lights',
+        'tr-lights-low': 'ts-dmenace-id',
+      },
+      transitionModes: {},
+      defaultTransitionId: 'ts-dmenace-id', transitionMode: 'overlay', loop: true,
     },
     {
-      id: 'st-sunroom', name: 'Sunroom FM', theme: 'sunroom',
-      description: 'Slow mornings, warm coffee and golden-hour soul. Take your time.',
+      id: 'st-dkids', name: 'DKIDS', theme: 'ocean',
+      description: 'Bright, playful and made for big imaginations. Fun songs for kids of all ages.',
       trackIds: ['tr-golden-hour', 'tr-slow-sunday'],
-      transitions: { 'tr-golden-hour': 'ts-sunroom-next', 'tr-slow-sunday': 'ts-sunroom-id' },
-      defaultTransitionId: 'ts-sunroom-id', transitionMode: 'between', loop: true,
-    },
-    {
-      id: 'st-club', name: 'Club Pulse', theme: 'club',
-      description: 'Four-on-the-floor energy for late nights and long weekends.',
-      trackIds: ['tr-after-hours', 'tr-lights-low'],
-      transitions: { 'tr-after-hours': 'ts-club-next', 'tr-lights-low': 'ts-club-id' },
-      defaultTransitionId: 'ts-club-id', transitionMode: 'overlay', loop: true,
+      transitions: {
+        'tr-golden-hour': 'ts-dkids-sunday',
+        'tr-slow-sunday': 'ts-dkids-id',
+      },
+      transitionModes: {},
+      defaultTransitionId: 'ts-dkids-id', transitionMode: 'between', loop: true,
     },
   ],
   tracks: [
     { id: 'tr-midnight-coast', title: 'Midnight Coast', artist: 'Airwave Demo', genre: 'Synthwave', duration: 31.35, src: { kind: 'url', url: 'demo/audio/midnight-coast.mp3' }, cover: 0, createdAt: 1 },
     { id: 'tr-neon-skyline', title: 'Neon Skyline', artist: 'Airwave Demo', genre: 'Synthwave', duration: 28.26, src: { kind: 'url', url: 'demo/audio/neon-skyline.mp3' }, cover: 4, createdAt: 2 },
-    { id: 'tr-golden-hour', title: 'Golden Hour', artist: 'Airwave Demo', genre: 'Chill', duration: 23.88, src: { kind: 'url', url: 'demo/audio/golden-hour.mp3' }, cover: 1, createdAt: 3 },
-    { id: 'tr-slow-sunday', title: 'Slow Sunday', artist: 'Airwave Demo', genre: 'Lo-fi', duration: 27.45, src: { kind: 'url', url: 'demo/audio/slow-sunday.mp3' }, cover: 3, createdAt: 4 },
-    { id: 'tr-after-hours', title: 'After Hours', artist: 'Airwave Demo', genre: 'House', duration: 25.76, src: { kind: 'url', url: 'demo/audio/after-hours.mp3' }, cover: 2, createdAt: 5 },
-    { id: 'tr-lights-low', title: 'Lights Low', artist: 'Airwave Demo', genre: 'House', duration: 26.54, src: { kind: 'url', url: 'demo/audio/lights-low.mp3' }, cover: 6, createdAt: 6 },
+    { id: 'tr-after-hours', title: 'After Hours', artist: 'Airwave Demo', genre: 'House', duration: 25.76, src: { kind: 'url', url: 'demo/audio/after-hours.mp3' }, cover: 2, createdAt: 3 },
+    { id: 'tr-lights-low', title: 'Lights Low', artist: 'Airwave Demo', genre: 'House', duration: 26.54, src: { kind: 'url', url: 'demo/audio/lights-low.mp3' }, cover: 6, createdAt: 4 },
+    { id: 'tr-golden-hour', title: 'Golden Hour', artist: 'Airwave Demo', genre: 'Chill', duration: 23.88, src: { kind: 'url', url: 'demo/audio/golden-hour.mp3' }, cover: 1, createdAt: 5 },
+    { id: 'tr-slow-sunday', title: 'Slow Sunday', artist: 'Airwave Demo', genre: 'Lo-fi', duration: 27.45, src: { kind: 'url', url: 'demo/audio/slow-sunday.mp3' }, cover: 3, createdAt: 6 },
   ],
   transitions: [
-    { id: 'ts-night-id', name: 'Night Drive — Station ID', duration: 10.45, src: { kind: 'url', url: 'demo/audio/transition-night-id.mp3' }, createdAt: 1 },
-    { id: 'ts-night-next', name: 'Neon Skyline — Intro Link', duration: 8.02, src: { kind: 'url', url: 'demo/audio/transition-night-next.mp3' }, createdAt: 2 },
-    { id: 'ts-sunroom-id', name: 'Sunroom FM — Station ID', duration: 12.15, src: { kind: 'url', url: 'demo/audio/transition-sunroom-id.mp3' }, createdAt: 3 },
-    { id: 'ts-sunroom-next', name: 'Slow Sunday — Intro Link', duration: 9.25, src: { kind: 'url', url: 'demo/audio/transition-sunroom-link.mp3' }, createdAt: 4 },
-    { id: 'ts-club-id', name: 'Club Pulse — Station ID', duration: 6.82, src: { kind: 'url', url: 'demo/audio/transition-club-id.mp3' }, createdAt: 5 },
-    { id: 'ts-club-next', name: 'After Hours — Intro Link', duration: 5.36, src: { kind: 'url', url: 'demo/audio/transition-club-next.mp3' }, createdAt: 6 },
+    { id: 'ts-dmenace-id', name: 'DMENACE — Station ID', duration: 6.66, src: { kind: 'url', url: 'demo/audio/link-dmenace-id.mp3' }, createdAt: 1 },
+    { id: 'ts-dmenace-neon', name: 'Into Neon Skyline', duration: 7.42, src: { kind: 'url', url: 'demo/audio/link-dmenace-neon.mp3' }, createdAt: 2 },
+    { id: 'ts-dmenace-after', name: 'Into After Hours', duration: 6.97, src: { kind: 'url', url: 'demo/audio/link-dmenace-after.mp3' }, createdAt: 3 },
+    { id: 'ts-dmenace-lights', name: 'Into Lights Low', duration: 6.90, src: { kind: 'url', url: 'demo/audio/link-dmenace-lights.mp3' }, createdAt: 4 },
+    { id: 'ts-dkids-id', name: 'DKIDS — Station ID', duration: 8.23, src: { kind: 'url', url: 'demo/audio/link-dkids-id.mp3' }, createdAt: 5 },
+    { id: 'ts-dkids-sunday', name: 'Into Slow Sunday', duration: 7.52, src: { kind: 'url', url: 'demo/audio/link-dkids-sunday.mp3' }, createdAt: 6 },
   ],
-  settings: { volume: 0.82, selectedStationId: 'st-night' },
+  settings: { volume: 0.82, selectedStationId: 'st-dmenace' },
 };
 
 function clone(obj) {
@@ -88,6 +91,19 @@ export function freshDemoState() {
   return clone(SEED);
 }
 
+function normaliseStation(s) {
+  const st = s && typeof s === 'object' ? s : {};
+  st.trackIds = Array.isArray(st.trackIds) ? st.trackIds : [];
+  st.transitions = st.transitions && typeof st.transitions === 'object' ? st.transitions : {};
+  st.transitionModes = st.transitionModes && typeof st.transitionModes === 'object' ? st.transitionModes : {};
+  st.transitionMode = st.transitionMode === 'between' ? 'between' : 'overlay';
+  st.loop = st.loop !== false;
+  if (!THEMES[st.theme]) st.theme = 'ember';
+  if (!st.id) st.id = `st-${Math.random().toString(36).slice(2, 8)}`;
+  if (!st.name) st.name = 'Untitled station';
+  return st;
+}
+
 export function loadState() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -96,24 +112,16 @@ export function loadState() {
     if (!parsed || typeof parsed !== 'object') return freshDemoState();
     const base = freshDemoState();
     const state = {
-      version: 1,
+      version: 2,
       brand: { ...base.brand, ...(parsed.brand || {}) },
-      stations: Array.isArray(parsed.stations) ? parsed.stations : base.stations,
+      stations: Array.isArray(parsed.stations) ? parsed.stations.map(normaliseStation) : base.stations,
       tracks: Array.isArray(parsed.tracks) ? parsed.tracks : base.tracks,
       transitions: Array.isArray(parsed.transitions) ? parsed.transitions : base.transitions,
       settings: { ...base.settings, ...(parsed.settings || {}) },
     };
-    // Defensive cleanup for hand-edited or older data.
-    state.stations.forEach((s) => {
-      s.trackIds = Array.isArray(s.trackIds) ? s.trackIds : [];
-      s.transitions = s.transitions && typeof s.transitions === 'object' ? s.transitions : {};
-      s.transitionMode = s.transitionMode === 'between' ? 'between' : 'overlay';
-      s.loop = s.loop !== false;
-      if (!THEMES[s.theme]) s.theme = 'neon';
-    });
     return state;
   } catch (err) {
-    console.warn('Could not load saved state; starting from demo.', err);
+    console.warn('Could not load saved state; starting from the built-in stations.', err);
     return freshDemoState();
   }
 }
@@ -146,10 +154,6 @@ export function stationsContaining(trackId) {
   return state.stations.filter((s) => s.trackIds.includes(trackId));
 }
 
-export function stationForTrack(trackId) {
-  return state.stations.find((s) => s.trackIds.includes(trackId)) || null;
-}
-
 export function addTrackToStation(stationId, trackId) {
   const st = getStation(stationId);
   if (!st || !getTrack(trackId)) return false;
@@ -162,6 +166,7 @@ export function removeTrackFromStation(stationId, trackId) {
   if (!st) return;
   st.trackIds = st.trackIds.filter((id) => id !== trackId);
   delete st.transitions[trackId];
+  delete st.transitionModes[trackId];
 }
 
 export function deleteTrack(trackId) {
@@ -171,6 +176,7 @@ export function deleteTrack(trackId) {
   state.stations.forEach((s) => {
     s.trackIds = s.trackIds.filter((id) => id !== trackId);
     delete s.transitions[trackId];
+    delete s.transitionModes[trackId];
   });
   if (track.src?.kind === 'idb') deleteAudio(track.src.key);
   saveState();
@@ -204,21 +210,28 @@ export function stationDuration(stationId) {
   return st.trackIds.reduce((sum, id) => sum + (getTrack(id)?.duration || 0), 0);
 }
 
+// Which DJ link plays after this song? Explicit per-song choice wins, including
+// an explicit "none" (stored as an empty string), then the station default.
 export function transitionAfter(station, trackId) {
   if (!station) return null;
-  // An explicit empty string means "no transition after this track" and must not fall back to the default.
   if (station.transitions && Object.prototype.hasOwnProperty.call(station.transitions, trackId)) {
     return station.transitions[trackId] || null;
   }
   return station.defaultTransitionId || null;
 }
 
-export function resetToDemo() {
-  const fresh = freshDemoState();
-  state.brand = fresh.brand;
-  state.stations = fresh.stations;
-  state.tracks = fresh.tracks;
-  state.transitions = fresh.transitions;
-  state.settings = { ...state.settings, selectedStationId: fresh.stations[0].id };
+// Handover style for this song: a per-song override, otherwise the station mode.
+export function modeAfter(station, trackId) {
+  const override = station?.transitionModes?.[trackId];
+  if (override === 'overlay' || override === 'between') return override;
+  return station?.transitionMode === 'between' ? 'between' : 'overlay';
+}
+
+export function setSongTransition(station, trackId, transitionId, mode = 'default') {
+  if (!station) return;
+  if (transitionId === '__default__') delete station.transitions[trackId];
+  else station.transitions[trackId] = transitionId || '';
+  if (mode === 'overlay' || mode === 'between') station.transitionModes[trackId] = mode;
+  else delete station.transitionModes[trackId];
   saveState();
 }

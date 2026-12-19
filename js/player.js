@@ -1,5 +1,5 @@
 import { resolveSrc } from './db.js';
-import { state, saveState, getStation, getTrack, getTransition, transitionAfter } from './store.js';
+import { state, saveState, getStation, getTrack, getTransition, transitionAfter, modeAfter } from './store.js';
 import { clamp } from './utils.js';
 
 // Radio playback engine.
@@ -388,7 +388,8 @@ export class RadioPlayer {
       const st = getStation(this.stationId);
       const transId = this._transitionForCurrent();
       const nextIdx = this._nextIndex(false);
-      if (st && st.transitionMode === 'overlay' && transId && nextIdx !== null) {
+      const trackForMode = this._currentTrack();
+      if (st && trackForMode && modeAfter(st, trackForMode.id) === 'overlay' && transId && nextIdx !== null) {
         const tr = getTransition(transId);
         if (tr) {
           const track = this._currentTrack();
