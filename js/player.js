@@ -1,6 +1,6 @@
-import { resolveSrc } from './db.js';
-import { state, saveState, getStation, getTrack, getTransition, transitionAfter, modeAfter, stationCycle, stationClockResolve, writeStationClock } from './store.js';
-import { clamp } from './utils.js';
+import { resolveSrc } from './db.js?v=11';
+import { state, saveState, getStation, getTrack, getTransition, transitionAfter, modeAfter, stationCycle, stationClockResolve, writeStationClock } from './store.js?v=11';
+import { clamp } from './utils.js?v=11';
 
 // Radio playback engine.
 // status: 'idle' | 'track' | 'transition' | 'overlay'
@@ -26,6 +26,11 @@ export class RadioPlayer {
     this.loadToken = 0;
     this.fadeTimer = null;
     this._lastClockSync = 0;
+    this._clockTimer = null;
+
+    this._clockTimer = setInterval(() => {
+      if (this.stationId && this.playing) this._syncClock();
+    }, 1000);
 
     this.onUpdate = () => {};
     this.onTrackChange = () => {};
@@ -116,11 +121,15 @@ export class RadioPlayer {
     const { segments } = stationCycle(st);
     const seg = segments.find((s) => s.index === this.index);
     if (!seg) return 0;
-    if (this.status === 'overlay') {
-      const lt = Number.isFinite(this.trans.currentTime) ? this.trans.currentTime : 0;
+    const linkDur = (() => {
       const tr = this.transitionId ? getTransition(this.transitionId) : null;
-      const linkDur = (tr && Number(tr.duration) > 0) ? Number(tr.duration) : (seg.linkDur || 0);
-      const pos = seg.start + Math.max(0, seg.trackDur - linkDur) + Math.min(lt, linkDur);
+      return (tr && Number(tr.duration) > 0) ? Number(tr.duration) : 0;
+    })();
+    if (this.status === 'overlay' || (this.status === 'transition' && seg.overlayLinkDur > 0)) {
+      // Link talking over the song's outro: clock stays inside this song's stretch.
+      const lt = Number.isFinite(this.trans.currentTime) ? this.trans.currentTime : 0;
+      const ld = linkDur || seg.overlayLinkDur || 0;
+      const pos = seg.start + Math.max(0, seg.trackDur - ld) + Math.min(lt, ld);
       return Math.min(pos, seg.start + seg.trackDur - 0.01);
     }
     if (this.status === 'transition') {

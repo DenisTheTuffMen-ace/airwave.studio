@@ -1,15 +1,15 @@
-import { putAudio, readDuration, resolveSrc } from './db.js';
+import { putAudio, readDuration, resolveSrc } from './db.js?v=11';
 import {
   state, saveState, THEMES, COVER_PALETTES,
   getStation, getTrack, getTransition, stationsContaining, addTrackToStation,
   removeTrackFromStation, deleteTrack, deleteTransition,
   transitionAfter, modeAfter, setSongTransition, stationClockResolve,
-} from './store.js';
-import { RadioPlayer } from './player.js';
+} from './store.js?v=11';
+import { RadioPlayer } from './player.js?v=11';
 import {
   uid, esc, fmtTime, initials, hashString, clamp, titleFromFilename,
   prettyFilename, downloadBlob,
-} from './utils.js';
+} from './utils.js?v=11';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));

@@ -1,5 +1,5 @@
-import { deleteAudio } from './db.js';
-import { hashString } from './utils.js';
+import { deleteAudio } from './db.js?v=11';
+import { hashString } from './utils.js?v=11';
 
 const STORAGE_KEY = 'airwave_studio_state_v2';
 
@@ -261,7 +261,8 @@ export function stationCycle(station) {
     segments.push({
       index, trackId, start: cursor, trackDur: T,
       linkId: tr ? tr.id : null, linkDur: linkBetween ? linkDurRaw : 0,
-      mode, duration,
+      overlayLinkDur: (!linkBetween && tr) ? linkDurRaw : 0,
+      linkBetween, mode, duration,
     });
     cursor += duration;
   });
@@ -288,14 +289,24 @@ export function stationClockResolve(station, now = Date.now()) {
   for (const seg of segments) {
     if (pos < seg.start + seg.duration) {
       const within = pos - seg.start;
-      if (within < seg.trackDur || seg.linkDur <= 0) {
-        return { index: seg.index, offset: Math.min(within, Math.max(0, seg.trackDur - 0.05)), inLink: false, linkId: null, linkOffset: 0, nextIndex: null };
-      }
       const nextSeg = segments[seg.index + 1] || (station.loop !== false ? segments[0] : null);
-      return {
-        index: seg.index, offset: seg.trackDur, inLink: true, linkId: seg.linkId,
-        linkOffset: within - seg.trackDur, nextIndex: nextSeg ? nextSeg.index : null,
-      };
+      const nextIndex = nextSeg ? nextSeg.index : null;
+      // Between-songs link: it occupies its own stretch after the song ends.
+      if (seg.linkBetween && within >= seg.trackDur) {
+        return {
+          index: seg.index, offset: seg.trackDur, inLink: true, overlay: false, linkId: seg.linkId,
+          linkOffset: within - seg.trackDur, nextIndex,
+        };
+      }
+      // Overlay link: it starts over the tail of the song. Tuning in during that
+      // tail joins the DJ link at the right point, just like a real station.
+      if (!seg.linkBetween && seg.overlayLinkDur > 0 && within >= Math.max(0, seg.trackDur - seg.overlayLinkDur - 0.15)) {
+        return {
+          index: seg.index, offset: seg.trackDur, inLink: true, overlay: true, linkId: seg.linkId,
+          linkOffset: Math.max(0, Math.min(within - (seg.trackDur - seg.overlayLinkDur), seg.overlayLinkDur)), nextIndex,
+        };
+      }
+      return { index: seg.index, offset: Math.min(within, Math.max(0, seg.trackDur - 0.05)), inLink: false, overlay: false, linkId: null, linkOffset: 0, nextIndex: null };
     }
   }
   const last = segments[segments.length - 1];
