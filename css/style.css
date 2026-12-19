@@ -117,22 +117,52 @@ svg { display: block; }
 .tile__eq i:nth-child(3) { height: 70%; animation-delay: -.05s; }
 @keyframes eqBounce { from { transform: scaleY(.3); } to { transform: scaleY(1); } }
 
+
+/* Station tile artwork — pure CSS/HTML so it never depends on external assets */
+.tile__art { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; font-family: var(--cond); }
+.tile__art * { pointer-events: none; }
+
+.tile__art--dmenace { background: #100c0d; }
+.dm__slash { position: absolute; left: -12%; right: -12%; bottom: -34%; height: 118%; background: linear-gradient(118deg, #ffb347 0%, #ff6a2b 42%, #d81f3c 78%, #8c0f2e 100%); transform: rotate(-14deg); box-shadow: 0 -8px 24px rgba(0, 0, 0, .45); }
+.dm__stripes { position: absolute; inset: 0; background: repeating-linear-gradient(118deg, rgba(16, 12, 13, .3) 0 2px, transparent 2px 16px); z-index: 1; opacity: .55; }
+.dm__top { position: absolute; left: 8px; top: 7px; z-index: 2; font-size: 9px; font-weight: 700; letter-spacing: .24em; color: #ffd9a8; }
+.dm__name { position: absolute; left: 0; right: 0; top: 44%; z-index: 2; text-align: center; transform: translateY(-50%) rotate(-7deg); font-size: 27px; font-weight: 800; font-style: italic; letter-spacing: -.01em; line-height: 1; color: #fff6e8; text-shadow: 2px 3px 0 #2a0b0b, 0 0 12px rgba(0, 0, 0, .4); white-space: nowrap; }
+.dm__tag { position: absolute; left: 0; right: 0; bottom: 8px; z-index: 2; text-align: center; font-size: 8px; font-weight: 700; letter-spacing: .22em; color: #2a0b0b; }
+
+.tile__art--dkids { background: linear-gradient(150deg, #ffe75e 0%, #ffc23c 58%, #ff9d2b 100%); align-items: center; justify-content: center; }
+.dk__sun { position: absolute; left: 50%; top: 46%; width: 74%; aspect-ratio: 1; transform: translate(-50%, -50%); border-radius: 50%; background: radial-gradient(circle at 34% 28%, #5aa9ff 0%, #2b8cff 52%, #1a63d6 100%); box-shadow: inset 0 0 0 2.5px rgba(255, 255, 255, .55), 0 6px 18px rgba(26, 99, 214, .35); }
+.dk__name { position: relative; z-index: 2; margin-top: -4%; transform: rotate(-7deg); font-size: 31px; font-weight: 800; font-style: italic; letter-spacing: -.02em; line-height: 1; color: #fff; text-shadow: 2px 3px 0 #0b3c8a, 0 0 10px rgba(11, 60, 138, .35); white-space: nowrap; }
+.dk__tag { position: absolute; left: 50%; bottom: 9px; z-index: 2; transform: translateX(-50%); padding: 3px 9px; border-radius: 99px; background: #fff; color: #1a63d6; font-size: 8px; font-weight: 800; letter-spacing: .14em; white-space: nowrap; box-shadow: 0 3px 8px rgba(11, 60, 138, .22); }
+.dk__star { position: absolute; z-index: 2; color: #fff; font-size: 13px; line-height: 1; text-shadow: 0 1px 4px rgba(11, 60, 138, .35); }
+.dk__star--1 { left: 8%; top: 8%; transform: rotate(-14deg); }
+.dk__star--2 { right: 8%; top: 12%; font-size: 10px; transform: rotate(12deg); }
+.dk__star--3 { left: 10%; bottom: 18%; font-size: 10px; transform: rotate(8deg); }
+
+.tile__art--gen { background: linear-gradient(145deg, var(--a), var(--b)); align-items: center; justify-content: center; }
+.gen__ring { position: absolute; right: -22%; bottom: -22%; width: 72%; aspect-ratio: 1; border-radius: 50%; background: rgba(0, 0, 0, .18); }
+.gen__name { position: relative; z-index: 1; font-size: 30px; font-weight: 800; font-style: italic; color: #fff; line-height: 1; text-shadow: 2px 3px 0 rgba(0, 0, 0, .28); }
+.gen__tag { position: absolute; left: 0; right: 0; bottom: 9px; z-index: 1; text-align: center; font-size: 8px; font-weight: 700; letter-spacing: .2em; color: rgba(255, 255, 255, .9); text-transform: uppercase; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
 .wheel-hints { position: relative; width: 280px; display: flex; align-items: center; justify-content: space-between; margin-top: -4px; }
-.wheel-hints .ticks { position: absolute; left: 50%; transform: translateX(-50%); }
-.keycap {
-  min-width: 30px; height: 22px; padding: 0 8px; border-radius: 5px; background: var(--paper); color: var(--ink);
-  font-family: var(--cond); font-weight: 800; font-size: 12px; line-height: 22px; letter-spacing: .04em; text-align: center;
-  box-shadow: 0 3px 10px rgba(0, 0, 0, .4); transition: transform .12s, background .12s;
+.wheel-hints .ticks { display: flex; align-items: center; gap: 5px; padding: 0 4px; }
+.arrow-btn {
+  width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+  color: #fff; background: rgba(12, 14, 19, .45); border: 1px solid rgba(255, 255, 255, .22);
+  backdrop-filter: blur(8px); transition: background .15s, transform .15s, border-color .15s;
 }
-.keycap:hover { background: #fff; transform: translateY(-1px); }
-.keycap:active { transform: translateY(0); }
-.ticks { display: flex; align-items: center; gap: 5px; padding: 0 4px; }
+.arrow-btn svg { width: 16px; height: 16px; }
+.arrow-btn:hover { background: rgba(255, 255, 255, .18); border-color: rgba(255, 255, 255, .4); transform: translateY(-1px); }
+.arrow-btn:active { transform: translateY(0); }
 .ticks button { width: 14px; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, .3); transition: width .25s var(--ease), background .2s; }
 .ticks button.is-on { width: 26px; background: #fff; }
 
 .now { margin-top: 12px; text-align: center; text-shadow: 0 2px 16px rgba(0, 0, 0, .7), 0 1px 3px rgba(0, 0, 0, .8); padding: 0 12px; }
 .now__station { font-family: var(--cond); font-weight: 700; font-size: 36px; line-height: 1; letter-spacing: .035em; text-transform: uppercase; color: #f7f5ee; }
-.now__song { margin-top: 8px; font-family: var(--cond); font-weight: 600; font-size: 22px; line-height: 1.1; letter-spacing: .07em; text-transform: uppercase; color: #f0f2f6; }
+.now__rule { display: flex; align-items: center; justify-content: center; gap: 9px; margin: 11px auto 9px; width: min(270px, 74vw); }
+.now__rule span { flex: 1; height: 1px; background: linear-gradient(90deg, transparent, rgba(255, 255, 255, .4)); }
+.now__rule span:last-child { background: linear-gradient(90deg, rgba(255, 255, 255, .4), transparent); }
+.now__rule i { font-style: normal; font-family: var(--cond); font-weight: 700; font-size: 10px; letter-spacing: .28em; color: rgba(255, 255, 255, .62); white-space: nowrap; }
+.now__song { margin-top: 0; font-family: var(--cond); font-weight: 600; font-size: 22px; line-height: 1.1; letter-spacing: .07em; text-transform: uppercase; color: #f0f2f6; }
 .now__artist { margin-top: 4px; font-family: var(--cond); font-weight: 500; font-size: 19px; line-height: 1.15; letter-spacing: .085em; text-transform: uppercase; color: #c6cfdc; }
 .now__artist.is-link { color: var(--accent); }
 
@@ -152,14 +182,6 @@ svg { display: block; }
 .radio-empty { text-align: center; padding-top: 18vh; }
 .radio-empty h2 { font-family: var(--cond); font-size: 44px; letter-spacing: .04em; text-transform: uppercase; margin: 0 0 8px; }
 .radio-empty p { color: var(--muted); margin: 0 0 18px; }
-
-.corner-hint {
-  transition: opacity .25s;
-  position: fixed; left: 0; right: 0; bottom: 26px; text-align: center; pointer-events: none;
-  font-family: var(--cond); font-weight: 600; font-size: 11px; letter-spacing: .22em; text-transform: uppercase;
-  color: rgba(255, 255, 255, .36);
-}
-.corner-hint.is-hidden { opacity: 0; }
 
 /* --------------------------------------------------------------------------
    Shared page layout for Transitions / Library / Song Maker
@@ -443,7 +465,6 @@ input[type="range"] { accent-color: var(--lime); cursor: pointer; }
   .now__song { font-size: 19px; }
   .now__artist { font-size: 16px; }
   .radio-progress { width: 130px; }
-  .corner-hint { font-size: 9.5px; letter-spacing: .18em; bottom: 18px; padding: 0 14px; }
   .page { padding: 76px 14px 80px; }
   .page-head { margin-bottom: 22px; }
   .handover-row { grid-template-columns: 1fr auto auto auto; }

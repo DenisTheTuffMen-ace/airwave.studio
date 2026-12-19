@@ -87,52 +87,32 @@ function isAudioFile(file) {
 
 function stationLogoHTML(st) {
   const name = esc(st.name || 'RADIO');
+  const t = THEMES[st.theme] || THEMES.ember;
   if (st.id === 'st-dmenace') {
-    return `<svg viewBox="0 0 200 200" role="img" aria-label="${name}">
-      <defs>
-        <linearGradient id="dm-a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff9345"/><stop offset=".5" stop-color="#ff4b2b"/><stop offset="1" stop-color="#9c1130"/></linearGradient>
-      </defs>
-      <rect width="200" height="200" fill="#0f0c0d"/>
-      <path d="M0 132 L200 34 L200 200 L0 200 Z" fill="url(#dm-a)"/>
-      <g stroke="#0f0c0d" stroke-width="5" opacity=".2"><path d="M-10 152 L210 44"/><path d="M-10 176 L210 68"/><path d="M-10 200 L210 92"/></g>
-      <text x="14" y="27" font-family="'Barlow Condensed',sans-serif" font-weight="700" font-size="15" letter-spacing="3" fill="#ffd9a8">RADIO 01</text>
-      <g transform="rotate(-7 100 100)">
-        <text x="100" y="110" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-style="italic" font-size="50" fill="#0f0c0d" opacity=".55" transform="translate(3 4)" textLength="170" lengthAdjust="spacingAndGlyphs">DMENACE</text>
-        <text x="100" y="110" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-style="italic" font-size="50" fill="#fff6e8" stroke="#0f0c0d" stroke-width="2.5" paint-order="stroke" textLength="170" lengthAdjust="spacingAndGlyphs">DMENACE</text>
-      </g>
-      <text x="100" y="180" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="700" font-size="13.5" letter-spacing="4.5" fill="#2a0b0b">LATE NIGHT · LOUD</text>
-    </svg>`;
+    return `<span class="tile__art tile__art--dmenace" aria-hidden="true">
+      <span class="dm__stripes"></span>
+      <span class="dm__slash"></span>
+      <span class="dm__top">RADIO 01</span>
+      <span class="dm__name">DMENACE</span>
+      <span class="dm__tag">LATE NIGHT · LOUD</span>
+    </span>`;
   }
   if (st.id === 'st-dkids') {
-    return `<svg viewBox="0 0 200 200" role="img" aria-label="${name}">
-      <defs>
-        <linearGradient id="dk-a" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe75e"/><stop offset="1" stop-color="#ffae2b"/></linearGradient>
-      </defs>
-      <rect width="200" height="200" fill="url(#dk-a)"/>
-      <circle cx="103" cy="96" r="72" fill="#2b8cff"/>
-      <circle cx="103" cy="96" r="72" fill="none" stroke="#fff" stroke-width="3.5" opacity=".55"/>
-      <g fill="#fff">
-        <path d="M30 30 l3.6 8 8.4 1 -6.2 5.4 1.8 8.2 -7.6 -4.4 -7.6 4.4 1.8 -8.2 -6.2 -5.4 8.4 -1z"/>
-        <path d="M170 34 l2.8 6.2 6.4.8 -4.8 4.2 1.4 6.2 -5.8 -3.4 -5.8 3.4 1.4 -6.2 -4.8 -4.2 6.4 -.8z"/>
-        <path d="M26 146 l2.4 5.2 5.4.6 -4 3.6 1.2 5.2 -5 -2.8 -5 2.8 1.2 -5.2 -4 -3.6 5.4 -.6z"/>
-      </g>
-      <g transform="rotate(-7 100 100)">
-        <text x="100" y="112" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-style="italic" font-size="58" fill="#0b3c8a" opacity=".45" transform="translate(3 4)" textLength="150" lengthAdjust="spacingAndGlyphs">DKIDS</text>
-        <text x="100" y="112" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-style="italic" font-size="58" fill="#fff" stroke="#1a63d6" stroke-width="3" paint-order="stroke" textLength="150" lengthAdjust="spacingAndGlyphs">DKIDS</text>
-      </g>
-      <rect x="54" y="154" width="92" height="24" rx="12" fill="#fff"/>
-      <text x="100" y="170.5" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-size="13.5" letter-spacing="2.5" fill="#1a63d6">KIDS RADIO</text>
-    </svg>`;
+    return `<span class="tile__art tile__art--dkids" aria-hidden="true">
+      <span class="dk__sun"></span>
+      <span class="dk__star dk__star--1">★</span>
+      <span class="dk__star dk__star--2">★</span>
+      <span class="dk__star dk__star--3">★</span>
+      <span class="dk__name">DKIDS</span>
+      <span class="dk__tag">KIDS RADIO</span>
+    </span>`;
   }
-  const t = THEMES[st.theme] || THEMES.ember;
-  const tag = esc(String(st.id).replace(/[^a-z0-9]/gi, ''));
-  return `<svg viewBox="0 0 200 200" role="img" aria-label="${name}">
-    <defs><linearGradient id="gen-${tag}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${t.a}"/><stop offset="1" stop-color="${t.b}"/></linearGradient></defs>
-    <rect width="200" height="200" fill="url(#gen-${tag})"/>
-    <circle cx="150" cy="150" r="70" fill="rgba(0,0,0,.18)"/>
-    <text x="100" y="128" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="800" font-style="italic" font-size="62" fill="#fff" textLength="160" lengthAdjust="spacingAndGlyphs">${name}</text>
-    <text x="100" y="166" text-anchor="middle" font-family="'Barlow Condensed',sans-serif" font-weight="700" font-size="14" letter-spacing="5" fill="rgba(255,255,255,.85)">RADIO</text>
-  </svg>`;
+  const initials = esc(String(st.name || 'FM').replace(/[^A-Za-z0-9]/g, '').slice(0, 3).toUpperCase() || 'FM');
+  return `<span class="tile__art tile__art--gen" style="--a:${t.a};--b:${t.b}" aria-hidden="true">
+    <span class="gen__ring"></span>
+    <span class="gen__name">${initials}</span>
+    <span class="gen__tag">${name}</span>
+  </span>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -153,12 +133,13 @@ function renderRadioView() {
     <div class="wheel-wrap">
       <div class="wheel" id="wheel">${tiles}</div>
       <div class="wheel-hints">
-        <button class="keycap" data-action="station-prev" type="button" aria-label="Previous station">L1</button>
+        <button class="arrow-btn" data-action="station-prev" type="button" aria-label="Previous station"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 6-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <div class="ticks" id="ticks">${ticks}</div>
-        <button class="keycap" data-action="station-next" type="button" aria-label="Next station">R1</button>
+        <button class="arrow-btn" data-action="station-next" type="button" aria-label="Next station"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9.5 6 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       </div>
       <div class="now">
         <div class="now__station" id="nowStation">—</div>
+        <div class="now__rule"><span></span><i>NOW PLAYING</i><span></span></div>
         <div class="now__song" id="nowSong">—</div>
         <div class="now__artist" id="nowArtist">—</div>
       </div>
@@ -554,8 +535,6 @@ function renderMakerView() {
 
 function renderView() {
   if (songMaker.els) songMaker.detach();
-  const hint = $('#cornerHint');
-  if (hint) hint.classList.toggle('is-hidden', ui.view !== 'radio');
   $$('.modes__item').forEach((b) => b.classList.toggle('is-active', b.dataset.view === ui.view));
   $$('.modes__line i').forEach((dot, i) => dot.classList.toggle('is-on', i === VIEWS.indexOf(ui.view)));
 
