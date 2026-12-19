@@ -6,7 +6,6 @@ import {
   transitionAfter, modeAfter, setSongTransition,
 } from './store.js';
 import { RadioPlayer } from './player.js';
-import { SongMaker, ROWS, ROOTS, SCALES, PRESETS } from './songmaker.js';
 import {
   uid, esc, fmtTime, initials, hashString, clamp, titleFromFilename,
   prettyFilename, downloadBlob,
@@ -20,8 +19,17 @@ const viewRoot = $('#viewRoot');
 const modalRoot = $('#modalRoot');
 const toastRoot = $('#toastRoot');
 
+const PASSCODE = atob('RGVuaXphcmRhNA==');
+const UNLOCK_KEY = 'airwave_studio_unlocked';
+const LOCKED_VIEWS = ['transitions', 'library', 'maker'];
+
 const ui = {
   view: 'radio',
+  unlocked: (() => { try { return sessionStorage.getItem(UNLOCK_KEY) === '1'; } catch (_) { return false; } })(),
+  pendingView: null,
+  lockError: '',
+  studioSongs: [],
+  studioTrans: [],
   activeStationId: state.settings.selectedStationId || state.stations[0]?.id || null,
   transStationId: state.settings.selectedStationId || state.stations[0]?.id || null,
   librarySearch: '',
@@ -30,7 +38,6 @@ const ui = {
 };
 
 const player = new RadioPlayer();
-const songMaker = new SongMaker();
 
 let previewAudio = null;
 let previewId = null;
@@ -125,6 +132,7 @@ function renderRadioView() {
     return `<section class="view radio-view"><div class="radio-empty"><h2>No stations yet</h2><p>Add a station in the Transitions tab to start broadcasting.</p><button class="btn btn--primary" data-action="new-station" type="button">${icon('plus')}New station</button></div></section>`;
   }
   if (!getStation(ui.activeStationId)) ui.activeStationId = stations[0].id;
+  const st = getStation(ui.activeStationId);
 
   const tiles = stations.map((st) => `<button class="tile" data-tile="${st.id}" type="button" aria-label="${esc(st.name)}">${stationLogoHTML(st)}<span class="tile__eq"><i></i><i></i><i></i></span></button>`).join('');
   const ticks = stations.map((st) => `<button type="button" data-tick="${st.id}" aria-label="Switch to ${esc(st.name)}"></button>`).join('');
@@ -143,12 +151,7 @@ function renderRadioView() {
         <div class="now__song" id="nowSong">—</div>
         <div class="now__artist" id="nowArtist">—</div>
       </div>
-      <div class="transport">
-        <button class="tbtn" data-action="song-prev" type="button" aria-label="Previous song" title="Previous song">${icon('prev')}</button>
-        <button class="tbtn tbtn--play" id="radioPlay" data-action="radio-play" type="button" aria-label="Play" title="Play / pause">${icon('play')}</button>
-        <button class="tbtn" data-action="song-next" type="button" aria-label="Next song" title="Next song">${icon('next')}</button>
-        <div class="radio-progress" id="radioProgress" role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="radio-progress__fill" id="radioProgressFill"></div></div>
-      </div>
+      <div class="listen-state" id="listenState"><i></i><span>Tap a station to start listening</span></div>
     </div>
   </section>`;
 }
@@ -221,22 +224,18 @@ function updateNowPlaying() {
   artistEl.classList.toggle('is-link', isLink);
 
   const playing = onThis && d.playing;
-  const playBtn = $('#radioPlay');
-  if (playBtn) {
-    playBtn.innerHTML = icon(playing ? 'pause' : 'play');
-    playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
-  }
-  const pct = onThis && d.duration > 0 ? clamp(d.currentTime / d.duration, 0, 1) * 100 : 0;
-  const fill = $('#radioProgressFill');
-  if (fill) fill.style.width = `${pct}%`;
-  const prog = $('#radioProgress');
-  if (prog) prog.setAttribute('aria-valuenow', String(Math.round(pct)));
-
   const wheel = $('#wheel');
   if (wheel) {
     $$('.tile', wheel).forEach((el) => {
       el.classList.toggle('is-playing', d.playing && d.station?.id === el.dataset.tile);
     });
+  }
+  const stateEl = $('#listenState');
+  if (stateEl) {
+    stateEl.classList.toggle('is-live', playing);
+    const label = playing ? 'ON AIR' : onThis ? 'CONNECTING…' : 'TAP A STATION TO START LISTENING';
+    const span = stateEl.querySelector('span');
+    if (span) span.textContent = label;
   }
   document.title = playing
     ? `${d.inLink ? (d.transition?.name || 'DJ link') : (d.track?.title || 'Radio')} · ${st.name}`
@@ -244,19 +243,21 @@ function updateNowPlaying() {
 }
 
 async function selectStation(id, { autoplay = true } = {}) {
-  if (!getStation(id) || id === ui.activeStationId) return;
-  const wasPlaying = player.playing;
+  const st = getStation(id);
+  if (!st) return;
+  if (id === ui.activeStationId && autoplay) {
+    // Re-clicking the current station simply makes sure it is playing.
+    if (!(player.stationId === id && player.playing)) await player.playStation(id, 0);
+    return;
+  }
   ui.activeStationId = id;
   ui.transStationId = id;
   state.settings.selectedStationId = id;
   saveState();
   positionTiles();
   updateNowPlaying();
-  if (wasPlaying && autoplay) {
-    await player.playStation(id, 0);
-  } else if (player.stationId && player.stationId !== id) {
-    player.stop();
-  }
+  if (autoplay) await player.playStation(id, 0);
+  else if (player.stationId && player.stationId !== id) player.stop();
   updateNowPlaying();
 }
 
@@ -272,28 +273,10 @@ async function toggleRadioPlay() {
   const st = activeStation();
   if (!st) return;
   if (!st.trackIds.length) {
-    toast('No songs on this station yet. Add some in the Library or Song Maker tab.', 'info');
+    toast('No songs on this station yet. Add some in the Song Maker tab.', 'info');
     return;
   }
-  if (player.stationId === st.id && player.status !== 'idle') {
-    await player.toggle();
-  } else {
-    await player.playStation(st.id, 0);
-  }
-}
-
-async function nextSong() {
-  const st = activeStation();
-  if (!st) return;
-  if (player.stationId === st.id && player.status !== 'idle') await player.next();
-  else await player.playStation(st.id, 0);
-}
-
-async function prevSong() {
-  const st = activeStation();
-  if (!st) return;
-  if (player.stationId === st.id && player.status !== 'idle') await player.prev();
-  else await player.playStation(st.id, 0);
+  if (!(player.stationId === st.id && player.playing)) await player.playStation(st.id, 0);
 }
 
 player.onUpdate = () => updateNowPlaying();
@@ -307,14 +290,8 @@ player.onTrackChange = () => {
 };
 player.onError = (msg) => toast(msg, 'error');
 player.onBeforePlay = () => {
-  if (songMaker.playing) songMaker.stop();
   stopPreview();
 };
-songMaker.onBeforePlay = () => {
-  if (player.playing) player.pause();
-  stopPreview();
-};
-songMaker.onError = (msg) => toast(msg, 'error');
 
 // ---------------------------------------------------------------------------
 // Transitions view
@@ -372,6 +349,7 @@ function renderTransitionsView() {
     <header class="page-head">
       <div><p class="eyebrow">DJ links &amp; custom handovers</p><h1>Transitions</h1><p class="page-sub">Pick what plays after each song. Choose from your library, or upload / record a brand-new link for one exact song.</p></div>
       <div class="head-actions">
+        <button class="btn btn--ghost" data-action="lock-studio" type="button" title="Lock the studio">${icon('lock')}Lock studio</button>
         <button class="btn btn--ghost" data-action="upload-transitions" type="button">${icon('upload')}Upload transitions</button>
         <button class="btn btn--primary" data-action="new-station" type="button">${icon('plus')}New station</button>
       </div>
@@ -448,7 +426,7 @@ function renderLibraryView() {
   return `<section class="view page">
     <header class="page-head">
       <div><p class="eyebrow">Your sound</p><h1>Library</h1><p class="page-sub">Every song you upload or make lives here. Add them to DMENACE or DKIDS, then set their handovers in the Transitions tab.</p></div>
-      <div class="head-actions"><button class="btn btn--primary" data-action="upload-tracks" type="button">${icon('upload')}Upload songs</button></div>
+      <div class="head-actions"><button class="btn btn--ghost" data-action="lock-studio" type="button" title="Lock the studio">${icon('lock')}Lock studio</button><button class="btn btn--primary" data-action="upload-tracks" type="button">${icon('upload')}Upload songs</button></div>
     </header>
     <div class="lib-toolbar">
       <label class="search">${icon('search')}<input id="librarySearch" type="search" placeholder="Search songs, artists or stations…" value="${esc(ui.librarySearch)}" autocomplete="off"></label>
@@ -460,72 +438,143 @@ function renderLibraryView() {
 }
 
 // ---------------------------------------------------------------------------
-// Song Maker view
+// Lock screen — studio tools are passcode protected
 // ---------------------------------------------------------------------------
 
-function renderMakerView() {
-  const m = songMaker.getMeta();
-  const stepHeads = Array.from({ length: 16 }, (_, i) => `<div class="step-head ${i % 4 === 0 ? 'is-beat' : ''}">${i + 1}</div>`).join('');
-  const rowsHTML = ROWS.map((row) => `
-    <div class="maker-row">
-      <div class="maker-row__label"><span class="dot" style="--dot:${row.color}"></span><span>${row.label}</span></div>
-      <div class="maker-row__steps">${Array.from({ length: 16 }, (_, i) => `<button class="step ${i % 4 === 0 ? 'is-beat' : ''}" data-row="${row.id}" data-step="${i}" type="button" aria-label="${row.label} step ${i + 1}" aria-pressed="false"><span class="step__note"></span></button>`).join('')}</div>
-    </div>`).join('');
-  const presetOptions = Object.entries(PRESETS).map(([key, p]) => `<option value="${key}">${esc(p.label)}</option>`).join('') + '<option value="custom">Custom mix</option>';
-  const rootOptions = ROOTS.map((r, i) => `<option value="${i}">${r}</option>`).join('');
-  const scaleOptions = Object.entries(SCALES).map(([key, s]) => `<option value="${key}">${esc(s.label)}</option>`).join('');
-  const stationOptions = state.stations.map((st) => `<option value="${st.id}" ${st.id === ui.activeStationId ? 'selected' : ''}>${esc(st.name)}</option>`).join('');
+function renderLockView() {
+  const target = ui.pendingView && VIEWS.includes(ui.pendingView) ? ui.pendingView : 'maker';
+  const label = target === 'maker' ? 'Song Maker' : target === 'transitions' ? 'Transitions' : 'Library';
+  return `<section class="view page lock-page">
+    <div class="lock-card">
+      <div class="lock-card__icon">${icon('lock')}</div>
+      <p class="eyebrow">Studio locked</p>
+      <h1>Enter the passcode</h1>
+      <p class="lock-card__sub">Adding songs, transitions and stations is locked. Radio is open to everyone — unlock the studio to make changes.</p>
+      <form id="lockForm" class="lock-form" autocomplete="off">
+        <label class="lock-input">
+          ${icon('lock')}
+          <input id="lockCode" type="password" name="passcode" placeholder="Passcode" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Studio passcode" maxlength="40">
+        </label>
+        <button class="btn btn--primary" type="submit">${icon('check')}Unlock ${esc(label)}</button>
+      </form>
+      <p class="lock-error ${ui.lockError ? 'is-on' : ''}" id="lockError" role="alert">${esc(ui.lockError || '')}</p>
+      <p class="lock-note">${icon('radio')}Just here to listen? Head back to <button class="link-btn" data-action="go-radio" type="button">Radio</button>.</p>
+    </div>
+  </section>`;
+}
 
-  return `<section class="view page view--maker">
+function unlockStudio() {
+  ui.unlocked = true;
+  ui.lockError = '';
+  try { sessionStorage.setItem(UNLOCK_KEY, '1'); } catch (_) { /* ignore */ }
+  const target = ui.pendingView && VIEWS.includes(ui.pendingView) ? ui.pendingView : 'maker';
+  ui.pendingView = null;
+  ui.view = target;
+  if (target === 'transitions') ui.transStationId = ui.activeStationId;
+  renderView();
+}
+
+function lockStudio() {
+  ui.unlocked = false;
+  ui.pendingView = null;
+  ui.lockError = '';
+  try { sessionStorage.removeItem(UNLOCK_KEY); } catch (_) { /* ignore */ }
+  if (recorder && recorder.state === 'recording') { try { recorder.stop(); } catch (_) { /* ignore */ } }
+  stopPreview();
+  ui.view = 'radio';
+  renderView();
+  toast('Studio locked. Radio stays open.', 'info');
+}
+
+function attemptUnlock(code) {
+  const value = String(code || '').trim();
+  if (value === PASSCODE) {
+    unlockStudio();
+    return true;
+  }
+  ui.lockError = value ? 'Wrong passcode. Check the spelling and try again.' : 'Enter the passcode to unlock.';
+  const card = $('.lock-card');
+  if (card) {
+    const err = $('#lockError');
+    if (err) { err.textContent = ui.lockError; err.classList.add('is-on'); }
+    const form = $('#lockForm');
+    if (form) { form.classList.remove('shake'); void form.offsetWidth; form.classList.add('shake'); }
+    const input = $('#lockCode');
+    if (input) { input.select(); input.focus(); }
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Song Maker view — upload your own songs and transitions
+// ---------------------------------------------------------------------------
+
+function studioFileRows(files) {
+  if (!files.length) return '';
+  return files.map((f) => `<div class="file-item"><span class="file-item__icon">${icon('music')}</span><span class="file-item__name">${esc(f.name)}</span><span class="file-item__size">${(f.size / 1048576).toFixed(1)} MB</span></div>`).join('');
+}
+
+function renderMakerView() {
+  const stationOptions = state.stations.map((st) => `<option value="${st.id}" ${st.id === ui.activeStationId ? 'selected' : ''}>${esc(st.name)}</option>`).join('');
+  const recording = recorder?.state === 'recording';
+  return `<section class="view page view--studio">
     <header class="page-head">
-      <div><p class="eyebrow">Built-in studio</p><h1>Song Maker</h1><p class="page-sub">Tap out a beat, shape a bassline and melody, then save it straight to your library or station as a real playable track.</p></div>
+      <div><p class="eyebrow">Your studio</p><h1>Song Maker</h1><p class="page-sub">Upload your own songs and transitions. They’re saved to this browser and can go straight onto DMENACE or DKIDS.</p></div>
       <div class="head-actions">
-        <button class="btn btn--ghost" id="makerRandom" type="button">${icon('sparkles')}Surprise me</button>
-        <button class="btn btn--ghost" id="makerClear" type="button">${icon('trash')}Clear</button>
+        <button class="btn btn--ghost" data-action="lock-studio" type="button">${icon('lock')}Lock studio</button>
       </div>
     </header>
-    <div class="maker-layout">
-      <div class="panel maker-main">
-        <div class="maker-top">
-          <label class="field field--title"><span>Track name</span><input id="makerTitle" maxlength="80" value="${esc(m.title)}" placeholder="Name your track" autocomplete="off"></label>
-          <label class="field"><span>Vibe preset</span><select id="makerPreset">${presetOptions}</select></label>
-          <div class="bpm-control">
-            <div class="bpm-control__head"><span>Tempo</span><strong id="makerBpmLabel">${m.bpm} BPM</strong></div>
-            <input id="makerBpm" type="range" min="60" max="180" step="1" value="${m.bpm}" aria-label="Tempo in beats per minute">
-          </div>
+
+    <div class="studio-grid">
+      <div class="panel studio-panel">
+        <div class="studio-panel__head">
+          <span class="studio-panel__icon">${icon('music')}</span>
+          <div><h3>Upload songs</h3><p>MP3, WAV, M4A, AAC, OGG or FLAC. Name files <code>Artist - Song.mp3</code> and we’ll split the artist and title for you.</p></div>
         </div>
-        <div class="maker-toolbar">
-          <label class="mini-field"><span>Root</span><select id="makerRoot">${rootOptions}</select></label>
-          <label class="mini-field"><span>Scale</span><select id="makerScale">${scaleOptions}</select></label>
-          <label class="mini-field"><span>Length</span><select id="makerBars"><option value="4">4 bars</option><option value="8">8 bars</option><option value="16">16 bars</option></select></label>
-          <div class="maker-toolbar__spacer"></div>
-          <div class="maker-transport">
-            <span class="maker-duration">${icon('clock')}<span id="makerDuration">${songMaker.getDuration().toFixed(1)} sec</span></span>
-            <button class="btn btn--ghost btn--sm" id="makerStop" type="button" disabled>${icon('stop')}Stop</button>
-            <button class="btn btn--primary btn--sm" id="makerPlay" type="button">${icon('play')}<span>Play loop</span></button>
-          </div>
+        <label class="dropzone" id="studioSongDrop">
+          <input type="file" id="studioSongInput" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.opus,.weba,.webm,.aif,.aiff" multiple hidden>
+          <span class="dropzone__icon">${icon('upload')}</span>
+          <strong>Drop songs here or click to browse</strong>
+          <span>Add as many as you like</span>
+        </label>
+        <div class="file-list" id="studioSongList">${studioFileRows(ui.studioSongs)}</div>
+        <div class="studio-row">
+          <label class="field"><span>Add to station</span><select id="studioSongStation"><option value="">Just save to library</option>${stationOptions}</select></label>
+          <button class="btn btn--primary" id="studioSongUpload" type="button" ${ui.studioSongs.length ? '' : 'disabled'}>${icon('upload')}Upload ${ui.studioSongs.length || ''} song${ui.studioSongs.length === 1 ? '' : 's'}</button>
         </div>
-        <div class="maker-grid-wrap">
-          <div class="maker-grid" id="makerGrid">
-            <div class="maker-row maker-row--heads"><div class="maker-row__label">Steps</div><div class="maker-row__steps">${stepHeads}</div></div>
-            ${rowsHTML}
-          </div>
-        </div>
-        <p class="maker-hint">${icon('sparkles')}Tap any step to toggle it. Bass and lead follow the root and scale above, so every pattern stays in key. On a phone, swipe the grid sideways for all 16 steps.</p>
       </div>
-      <aside class="maker-side">
-        <div class="panel maker-save">
-          <p class="eyebrow">Save it</p>
-          <h3>From loop to radio</h3>
-          <p>We'll render your loop as an audio track, add it to your library, and drop it into a station if you pick one.</p>
-          <label class="field"><span>Artist name</span><input id="makerArtist" maxlength="60" value="${esc(state.brand?.name || 'Airwave')}" autocomplete="off"></label>
-          <label class="field"><span>Add to station</span><select id="makerStation"><option value="">Just save to library</option>${stationOptions}</select></label>
-          <button class="btn btn--primary btn--block" id="makerSave" type="button">${icon('plus')}Save to library</button>
-          <button class="btn btn--ghost btn--block" id="makerExport" type="button">${icon('download')}Export WAV</button>
-          <p class="maker-fine">Renders ${m.bars} bars at ${m.bpm} BPM as a 16-bit WAV.</p>
+
+      <div class="panel studio-panel">
+        <div class="studio-panel__head">
+          <span class="studio-panel__icon studio-panel__icon--alt">${icon('wave')}</span>
+          <div><h3>Upload transitions</h3><p>Voice links, intros and drops. Once uploaded, pick them after any song in the Transitions tab.</p></div>
         </div>
-      </aside>
+        <label class="dropzone" id="studioTransDrop">
+          <input type="file" id="studioTransInput" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.oga,.flac,.opus,.weba,.webm,.aif,.aiff" multiple hidden>
+          <span class="dropzone__icon">${icon('upload')}</span>
+          <strong>Drop transitions here or click to browse</strong>
+          <span>Name them like “Intro into Neon Skyline”</span>
+        </label>
+        <div class="file-list" id="studioTransList">${studioFileRows(ui.studioTrans)}</div>
+        <div class="studio-row studio-row--end">
+          <button class="btn btn--primary" id="studioTransUpload" type="button" ${ui.studioTrans.length ? '' : 'disabled'}>${icon('upload')}Upload ${ui.studioTrans.length || ''} transition${ui.studioTrans.length === 1 ? '' : 's'}</button>
+        </div>
+      </div>
     </div>
+
+    <div class="recorder ${recording ? 'is-recording' : ''}" id="recorder">
+      <div class="recorder__icon">${icon('mic')}</div>
+      <div class="recorder__body">
+        <strong>Or record a voice link</strong>
+        <span id="recorderStatus">${esc(ui.recorderNote || 'Ready when you are — 6 to 12 seconds of voice works best.')}</span>
+      </div>
+      <div class="recorder__actions">
+        <button class="btn btn--primary ${recording ? 'is-recording' : ''}" id="recordBtn" data-action="record-toggle" type="button">${icon(recording ? 'stop' : 'mic')}<span>${recording ? 'Stop recording' : 'Start recording'}</span></button>
+        <span class="rec-timer" id="recTimer">${fmtTime(ui.recElapsed)}</span>
+      </div>
+    </div>
+
+    <p class="fine-print">${icon('sparkles')}Songs and transitions uploaded here stay in this browser. To set a handover, open the <strong>Transitions</strong> tab and choose a link for each song.</p>
   </section>`;
 }
 
@@ -534,9 +583,19 @@ function renderMakerView() {
 // ---------------------------------------------------------------------------
 
 function renderView() {
-  if (songMaker.els) songMaker.detach();
-  $$('.modes__item').forEach((b) => b.classList.toggle('is-active', b.dataset.view === ui.view));
+  const isLockedView = LOCKED_VIEWS.includes(ui.view) && !ui.unlocked;
+  $$('.modes__item').forEach((b) => {
+    b.classList.toggle('is-active', b.dataset.view === ui.view);
+    const locked = LOCKED_VIEWS.includes(b.dataset.view) && !ui.unlocked;
+    b.classList.toggle('is-locked', locked);
+  });
   $$('.modes__line i').forEach((dot, i) => dot.classList.toggle('is-on', i === VIEWS.indexOf(ui.view)));
+
+  if (isLockedView) {
+    ui.pendingView = ui.view;
+    viewRoot.innerHTML = renderLockView();
+    return;
+  }
 
   if (ui.view === 'radio') {
     viewRoot.innerHTML = renderRadioView();
@@ -548,18 +607,17 @@ function renderView() {
     viewRoot.innerHTML = renderLibraryView();
   } else if (ui.view === 'maker') {
     viewRoot.innerHTML = renderMakerView();
-    songMaker.attach(viewRoot, { onSave: handleMakerSave, onExport: handleMakerExport });
+    bindStudio();
   }
 }
 
 function setView(view) {
   if (!VIEWS.includes(view)) view = 'radio';
-  if (view === ui.view) return;
+  if (view === ui.view && !(LOCKED_VIEWS.includes(view) && !ui.unlocked)) return;
   if (ui.view === 'transitions' && recorder && recorder.state === 'recording') {
     try { recorder.stop(); } catch (_) { /* ignore */ }
   }
   stopPreview();
-  if (songMaker.els) songMaker.detach();
   ui.view = view;
   if (view === 'transitions') ui.transStationId = ui.activeStationId;
   renderView();
@@ -603,7 +661,6 @@ async function previewTransition(id) {
   const tr = getTransition(id);
   if (!tr) return;
   if (player.playing) player.pause();
-  if (songMaker.playing) songMaker.stop();
   try {
     const url = await resolveSrc(tr.src);
     previewAudio = new Audio(url);
@@ -659,7 +716,6 @@ async function toggleRecording() {
   }
   stopPreview();
   if (player.playing) player.pause();
-  if (songMaker.playing) songMaker.stop();
   try {
     recStream = await navigator.mediaDevices.getUserMedia({ audio: true });
     recChunks = [];
@@ -740,57 +796,6 @@ async function handleRecordingStop() {
 // ---------------------------------------------------------------------------
 // Song Maker save / export
 // ---------------------------------------------------------------------------
-
-async function handleMakerSave() {
-  const titleEl = $('#makerTitle');
-  const artistEl = $('#makerArtist');
-  const stationEl = $('#makerStation');
-  const btn = $('#makerSave');
-  const title = (titleEl?.value || '').trim() || 'Untitled track';
-  const artist = (artistEl?.value || '').trim() || state.brand?.name || 'Airwave';
-  const stationId = stationEl?.value || '';
-  if (btn?.disabled) return;
-  const original = btn?.innerHTML || '';
-  if (btn) { btn.disabled = true; btn.innerHTML = `${icon('wave')}Rendering audio…`; }
-  try {
-    const blob = await songMaker.renderWav();
-    const id = uid('tr');
-    const key = `track:${id}`;
-    await putAudio(key, blob);
-    const track = {
-      id, title, artist, genre: 'Original', duration: songMaker.getDuration(),
-      src: { kind: 'idb', key }, cover: hashString(id + title) % COVER_PALETTES.length, createdAt: Date.now(),
-    };
-    state.tracks.push(track);
-    if (stationId && getStation(stationId)) addTrackToStation(stationId, id);
-    saveState();
-    songMaker.stop();
-    renderView();
-    toast(stationId ? `Saved “${title}” and added it to ${getStation(stationId).name}.` : `Saved “${title}” to your library.`, 'success');
-  } catch (err) {
-    console.error(err);
-    toast(`Could not save the track: ${err.message}`, 'error');
-    if (btn) { btn.disabled = false; btn.innerHTML = original; }
-  }
-}
-
-async function handleMakerExport() {
-  const title = ($('#makerTitle')?.value || '').trim() || 'airwave-track';
-  const btn = $('#makerExport');
-  if (btn?.disabled) return;
-  const original = btn?.innerHTML || '';
-  if (btn) { btn.disabled = true; btn.innerHTML = `${icon('wave')}Rendering WAV…`; }
-  try {
-    const blob = await songMaker.renderWav();
-    downloadBlob(blob, `${slugify(title)}.wav`);
-    toast('WAV exported. Check your downloads.', 'success');
-  } catch (err) {
-    console.error(err);
-    toast(`Could not export the WAV: ${err.message}`, 'error');
-  } finally {
-    if (btn) { btn.disabled = false; btn.innerHTML = original; }
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Modals
@@ -966,6 +971,117 @@ function openRenameTransitionModal(id) {
   });
 }
 
+async function ingestFiles(files, kind, stationId = '', onProgress = null) {
+  const isTrack = kind === 'track';
+  let done = 0; let failed = 0;
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i];
+    if (onProgress) onProgress(i, files.length);
+    try {
+      const id = uid(isTrack ? 'tr' : 'ts');
+      const key = `${isTrack ? 'track' : 'trans'}:${id}`;
+      await putAudio(key, file);
+      const url = URL.createObjectURL(file);
+      let duration = 0;
+      try {
+        duration = await readDuration(url);
+      } catch (_) {
+        throw new Error('Unsupported or unreadable audio file');
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+      if (isTrack) {
+        const meta = titleFromFilename(file.name);
+        state.tracks.push({
+          id, title: meta.title, artist: meta.artist, genre: 'Uploaded', duration,
+          src: { kind: 'idb', key }, cover: hashString(id + file.name) % COVER_PALETTES.length, createdAt: Date.now(),
+        });
+        if (stationId && getStation(stationId)) addTrackToStation(stationId, id);
+      } else {
+        state.transitions.push({ id, name: prettyFilename(file.name), duration, src: { kind: 'idb', key }, createdAt: Date.now() });
+      }
+      done++;
+    } catch (err) {
+      console.error('Upload failed for', file.name, err);
+      failed++;
+    }
+  }
+  saveState();
+  if (isTrack && stationId) { ui.activeStationId = stationId; ui.transStationId = stationId; state.settings.selectedStationId = stationId; }
+  return { done, failed };
+}
+
+function bindStudio() {
+  const songInput = $('#studioSongInput');
+  const transInput = $('#studioTransInput');
+  const songBtn = $('#studioSongUpload');
+  const transBtn = $('#studioTransUpload');
+  const songList = $('#studioSongList');
+  const transList = $('#studioTransList');
+
+  const sync = () => {
+    if (songList) songList.innerHTML = studioFileRows(ui.studioSongs);
+    if (transList) transList.innerHTML = studioFileRows(ui.studioTrans);
+    if (songBtn) {
+      songBtn.disabled = !ui.studioSongs.length;
+      songBtn.innerHTML = `${icon('upload')}Upload ${ui.studioSongs.length || ''} song${ui.studioSongs.length === 1 ? '' : 's'}`.replace('  ', ' ');
+    }
+    if (transBtn) {
+      transBtn.disabled = !ui.studioTrans.length;
+      transBtn.innerHTML = `${icon('upload')}Upload ${ui.studioTrans.length || ''} transition${ui.studioTrans.length === 1 ? '' : 's'}`.replace('  ', ' ');
+    }
+  };
+
+  const accept = (list, target) => {
+    const all = Array.from(list || []);
+    const audio = all.filter(isAudioFile);
+    if (all.length && !audio.length) toast('Those files are not audio. Pick MP3, WAV, M4A, OGG or FLAC.', 'error');
+    else if (audio.length < all.length) toast(`${all.length - audio.length} non-audio file${all.length - audio.length === 1 ? '' : 's'} skipped.`, 'info');
+    if (!audio.length) return;
+    target.push(...audio);
+    sync();
+  };
+
+  if (songInput) songInput.addEventListener('change', () => { accept(songInput.files, ui.studioSongs); songInput.value = ''; });
+  if (transInput) transInput.addEventListener('change', () => { accept(transInput.files, ui.studioTrans); transInput.value = ''; });
+
+  const wireDrop = (zone, target) => {
+    if (!zone) return;
+    ['dragenter', 'dragover'].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.add('is-drag'); }));
+    ['dragleave', 'drop'].forEach((ev) => zone.addEventListener(ev, (e) => { e.preventDefault(); zone.classList.remove('is-drag'); }));
+    zone.addEventListener('drop', (e) => accept(e.dataTransfer?.files, target));
+  };
+  wireDrop($('#studioSongDrop'), ui.studioSongs);
+  wireDrop($('#studioTransDrop'), ui.studioTrans);
+
+  if (songBtn) songBtn.addEventListener('click', async () => {
+    if (!ui.studioSongs.length || songBtn.disabled) return;
+    const stationId = $('#studioSongStation')?.value || '';
+    songBtn.disabled = true;
+    const files = ui.studioSongs.slice();
+    const { done, failed } = await ingestFiles(files, 'track', stationId, (i, n) => {
+      songBtn.innerHTML = `${icon('wave')}Uploading ${i + 1} of ${n}…`;
+    });
+    ui.studioSongs = [];
+    renderView();
+    toast(`${done} song${done === 1 ? '' : 's'} added${failed ? `, ${failed} failed` : ''}.`, failed ? 'error' : 'success');
+  });
+
+  if (transBtn) transBtn.addEventListener('click', async () => {
+    if (!ui.studioTrans.length || transBtn.disabled) return;
+    transBtn.disabled = true;
+    const files = ui.studioTrans.slice();
+    const { done, failed } = await ingestFiles(files, 'transition', '', (i, n) => {
+      transBtn.innerHTML = `${icon('wave')}Uploading ${i + 1} of ${n}…`;
+    });
+    ui.studioTrans = [];
+    renderView();
+    toast(`${done} transition${done === 1 ? '' : 's'} added${failed ? `, ${failed} failed` : ''}.`, failed ? 'error' : 'success');
+  });
+
+  sync();
+}
+
 function openUploadModal({ kind = 'track' } = {}) {
   const isTrack = kind === 'track';
   const stationOptions = state.stations.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('');
@@ -1091,9 +1207,7 @@ async function uploadSongTransition(trackId, file) {
 viewRoot.addEventListener('click', async (e) => {
   const tile = e.target.closest('[data-tile]');
   if (tile) {
-    const id = tile.dataset.tile;
-    if (id === ui.activeStationId) await toggleRadioPlay();
-    else await selectStation(id);
+    await selectStation(tile.dataset.tile);
     return;
   }
   const tick = e.target.closest('[data-tick]');
@@ -1104,13 +1218,13 @@ viewRoot.addEventListener('click', async (e) => {
   const el = e.target.closest('[data-action]');
   if (!el) return;
   const action = el.dataset.action;
+  if (action === 'lock-studio') { lockStudio(); return; }
+  if (action === 'go-radio') { setView('radio'); return; }
 
   switch (action) {
     case 'station-prev': await stepStation(-1); break;
     case 'station-next': await stepStation(1); break;
     case 'radio-play': await toggleRadioPlay(); break;
-    case 'song-next': await nextSong(); break;
-    case 'song-prev': await prevSong(); break;
     case 'new-station': openStationModal(); break;
     case 'upload-transitions': openUploadModal({ kind: 'transition' }); break;
     case 'upload-tracks': openUploadModal({ kind: 'track' }); break;
@@ -1152,6 +1266,14 @@ viewRoot.addEventListener('click', async (e) => {
   }
 });
 
+viewRoot.addEventListener('submit', (e) => {
+  if (e.target.id === 'lockForm') {
+    e.preventDefault();
+    const input = $('#lockCode');
+    attemptUnlock(input ? input.value : '');
+  }
+});
+
 viewRoot.addEventListener('change', async (e) => {
   const sel = e.target.closest('.handover-select');
   if (sel) {
@@ -1188,16 +1310,6 @@ viewRoot.addEventListener('input', (e) => {
     const list = $('#libraryList');
     if (list) list.innerHTML = libraryListHTML();
   }
-});
-
-// Progress seek in radio view
-viewRoot.addEventListener('click', (e) => {
-  const prog = e.target.closest('#radioProgress');
-  if (!prog) return;
-  const d = player.getDisplay();
-  if (d.status !== 'track' || d.station?.id !== ui.activeStationId) return;
-  const rect = prog.getBoundingClientRect();
-  player.seek(clamp((e.clientX - rect.left) / rect.width, 0, 1) * d.duration);
 });
 
 // Swipe left/right on the wheel to change station
@@ -1242,15 +1354,6 @@ document.addEventListener('keydown', (e) => {
   if (ui.view === 'radio') {
     if (e.key === 'ArrowLeft') { e.preventDefault(); stepStation(-1); return; }
     if (e.key === 'ArrowRight') { e.preventDefault(); stepStation(1); return; }
-    if (e.code === 'Space' && !e.target.closest('button')) { e.preventDefault(); toggleRadioPlay(); return; }
-    if (e.key === 'n' || e.key === 'N') { nextSong(); return; }
-    if (e.key === 'p' || e.key === 'P') { prevSong(); return; }
-    return;
-  }
-  if (ui.view === 'maker' && e.code === 'Space' && !e.target.closest('button')) {
-    e.preventDefault();
-    if (songMaker.playing) songMaker.stop();
-    else songMaker.play();
   }
 });
 
@@ -1266,5 +1369,5 @@ function boot() {
   renderView();
 }
 
-window.__airwave = { player, songMaker, state, ui, selectStation, stepStation };
+window.__airwave = { player, state, ui, selectStation, stepStation, lockStudio, attemptUnlock };
 boot();
