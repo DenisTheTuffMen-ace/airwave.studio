@@ -204,7 +204,6 @@ export class RadioPlayer {
   }
 
   async _loadAndPlay(index, autoplay = true, startOffset = 0) {
-    if (this.stationId) this._syncClock();
     const token = ++this.loadToken;
     this._clearFade();
     this._stopTrans();
@@ -310,6 +309,7 @@ export class RadioPlayer {
 
   async next() {
     if (this.status === 'idle') return this.toggle();
+    if (this.stationId) this._syncClock();
     if (!this.stationId) {
       this._setIdle();
       return;
@@ -333,6 +333,7 @@ export class RadioPlayer {
 
   async prev() {
     if (this.status === 'idle') return this.toggle();
+    if (this.stationId) this._syncClock();
     if (!this.stationId) {
       this.music.currentTime = 0;
       return;
@@ -347,6 +348,7 @@ export class RadioPlayer {
 
   async jumpTo(index) {
     if (!this.stationId) return;
+    this._syncClock();
     const st = getStation(this.stationId);
     if (!st || index < 0 || index >= st.trackIds.length) return;
     this._clearFade();
@@ -373,6 +375,7 @@ export class RadioPlayer {
 
   stop() {
     if (this.status === 'idle') return;
+    if (this.stationId) this._syncClock();
     this._setIdle();
   }
 
@@ -382,7 +385,6 @@ export class RadioPlayer {
       await this._loadAndPlay(nextIdx, autoplay);
       return;
     }
-    if (this.stationId) this._syncClock();
     const token = ++this.loadToken;
     this._clearFade();
     this.music.pause();
@@ -431,7 +433,6 @@ export class RadioPlayer {
       await this._loadAndPlay(nextIdx, true);
       return;
     }
-    if (this.stationId) this._syncClock();
     const token = ++this.loadToken;
     this._clearFade();
     this.status = 'overlay';
@@ -478,6 +479,7 @@ export class RadioPlayer {
             : (track?.duration || 0);
           const startAt = Math.max(0, songDuration - tr.duration - 0.15);
           if (this.music.currentTime >= startAt) {
+            this._syncClock();
             this._startOverlay(transId, nextIdx);
           }
         }
@@ -490,6 +492,7 @@ export class RadioPlayer {
   _onMusicEnded() {
     if (this.status === 'overlay') return; // let the DJ link finish
     if (this.status !== 'track') return;
+    if (this.stationId) this._syncClock();
     const nextIdx = this._nextIndex(false);
     if (nextIdx === null) {
       this._setIdle();
